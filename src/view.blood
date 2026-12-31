@@ -1,0 +1,463 @@
+/// Draws the window: timing console, three setting rails, run dock, settings dialog.
+namespace clickity
+
+pub const WINDOW_WIDTH: f32 = 600.0
+pub const WINDOW_HEIGHT: f32 = 405.0 + PAGE_TOP
+/// Space above the console. macOS draws its window buttons over the page, so they get a strip.
+const PAGE_TOP: f32 = if ON_MAC { 32.0 } else { 18.0 }
+
+/// The page column. The window fits its height.
+pub fn page_id() -> ui.Id { ui.key("window").child("root").child("page") }
+/// Holds focus while a shortcut is recorded, so Enter and Space cannot press a button.
+pub fn recorder_id() -> ui.Id { ui.key("window").child("settings").child("center").child("middle").child("panel") }
+
+priv fn face(f: clickity.theme.Face, size: f32, rgb: u32) -> ui.Style {
+    ui.Style { font: f.at(size), color: .Some(clickity.theme.ink(rgb)) }
+}
+
+priv fn centered(f: clickity.theme.Face, size: f32, rgb: u32) -> ui.Style {
+    ui.Style { font: f.centered(size), color: .Some(clickity.theme.ink(rgb)) }
+}
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let narrow = v.width() < 520.0
+    let root = v.style(ui.Style { bg: .Some(clickity.theme.ink(clickity.theme.CARBON)) })
+    let side = if narrow { 14.0 } else { 18.0 }
+    let pad = ui.Insets { left: side, top: if narrow && !ON_MAC { side } else { PAGE_TOP }, right: side, bottom: side }
+    v.stack("window", ui.Box.fill()) { mut v =>
+        v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+            v.col("page", ui.Box {}) { mut v =>
+                v.col("shell", ui.Box { gap: 14.0, pad }) { mut v =>
+                    interval_console(a, mut v)
+                    mouse_rail(a, mut v)
+                    repeat_rail(a, mut v)
+                    position_rail(a, mut v)
+                    dock(a, narrow, mut v)
+                }
+            }
+        }
+        if a.settings_open { settings_dialog(a, mut v) }
+    }
+}
+
+/// A one-pixel horizontal line.
+priv fn rule(mut v: ui.View<Msg>, key: str, rgb: u32) {
+    v.rect(key, ui.Box { h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(clickity.theme.ink(rgb)) }) })
+    v.decorative()
+}
+
+/// A one-pixel vertical line, as tall as its row.
+priv fn seam(mut v: ui.View<Msg>, key: str, color: ui.Color) {
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(color) }) })
+    v.decorative()
+}
+
+priv fn icon_button(mut v: ui.View<Msg>, key: str, label: str, icon: clickity.icons.Icon, size: f32, box: ui.Box, move msg: Msg) {
+    let hot = v.is_hovered(v.scope_id().child(key))
+    let style = v.style(ui.Style { radius: 7.0, hover_bg: .Some(clickity.theme.ink(clickity.theme.GRAPHITE_RAISED)) })
+    v.row(key, ui.Box { w: box.w, h: box.h, align: .Center, justify: .Center, style }) { mut v =>
+        clickity.icons.draw(mut v, "icon", icon, size, clickity.theme.ink(if hot { clickity.theme.WARM_WHITE } else { clickity.theme.MUTED_STEEL }))
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+}
+
+/// Error or helper copy under a control. Takes no space while there is none.
+priv fn note(mut v: ui.View<Msg>, key: str, copy: Option<str>, rgb: u32) {
+    if copy is .Some(text) {
+        v.row(key, ui.Box { pad: ui.Insets { top: 5.0 } }) { mut v =>
+            v.text_box("text", text, .Fill, .Hug, v.style(face(.Manrope400, 9.0, rgb)))
+        }
+    }
+}
+
+priv fn problem(a: App, text: Option<str>) -> Option<str> {
+    if a.show_problems { text.clone() } else { .None }
+}
+
+priv fn interval_console(a: App, mut v: ui.View<Msg>) {
+    let problems = a.form.problems()
+    let panel = v.style(ui.Style {
+        bg: .Some(clickity.theme.ink(clickity.theme.GRAPHITE)), radius: 12.0
+        border_w: 1.0, border: .Some(clickity.theme.ink(clickity.theme.BORDER))
+        shadow_blur: 32.0, shadow_dy: 14.0, shadow_alpha: 0.16
+    })
+    v.col("interval", ui.Box {}) { mut v =>
+        v.col("panel", ui.Box { style: panel, pad: ui.Insets.all(1.0) }) { mut v =>
+            v.row("fields", ui.Box {}) { mut v =>
+                interval_field(a, mut v, "hours", "Hours", .Hours, 0)
+                seam(mut v, "s1", clickity.theme.ink(clickity.theme.BORDER))
+                interval_field(a, mut v, "minutes", "Minutes", .Minutes, 1)
+                seam(mut v, "s2", clickity.theme.ink(clickity.theme.BORDER))
+                interval_field(a, mut v, "seconds", "Seconds", .Seconds, 2)
+                seam(mut v, "s3", clickity.theme.ink(clickity.theme.BORDER))
+                interval_field(a, mut v, "milliseconds", "Milliseconds", .Milliseconds, 3)
+            }
+            rule(mut v, "rule", clickity.theme.BORDER)
+            let summary = match (problems.interval, a.form.interval_ms()) {
+                (.None, .Some(ms)) => "Every ${format_duration(ms)}"
+                _ => "Check interval"
+            }
+            v.row("summary", ui.Box { pad: ui.Insets { left: 14.0, top: 9.0, right: 14.0, bottom: 10.0 } }) { mut v =>
+                v.text_box("text", summary, .Fill, .Hug, v.style(centered(.Manrope620, 13.0, clickity.theme.BRIGHT_STEEL)))
+            }
+        }
+        note(mut v, "problem", problem(a, problems.interval), clickity.theme.DANGER)
+    }
+}
+
+priv fn interval_field(a: App, mut v: ui.View<Msg>, key: str, label: str, field: Field, ix: u64) {
+    let locked = a.locked()
+    let focused = a.focus == v.scope_id().child(key).child("value").child("input")
+    let size = std.num.clamp<f32>((v.width() + 42.0) * 0.07, 34.0, 47.0)
+    let cell = v.style(ui.Style {
+        bg: if focused { .Some(clickity.theme.blend(clickity.theme.SIGNAL, 0.05, clickity.theme.GRAPHITE)) } else { .None }
+        radii: .Some(ui.CornerRadii.new(if ix == 0 { 11.0 } else { 0.0 }, if ix == 3 { 11.0 } else { 0.0 }, 0.0, 0.0))
+    })
+    v.col(key, ui.Box { style: cell }) { mut v =>
+        v.col("label", ui.Box { pad: ui.Insets { left: 11.0, top: 14.0, right: 11.0, bottom: 7.0 } }) { mut v =>
+            v.text("text", label, v.style(face(.Manrope650, 10.0, clickity.theme.MUTED_STEEL)))
+        }
+        let dim = v.style(ui.Style { opacity: if locked { clickity.theme.LOCKED } else { 1.0 } })
+        v.row("value", ui.Box { h: .Fixed { pt: 55.0 }, style: dim, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+            number_input(a, mut v, label, field, locked, .Roboto650, size, .Center, clickity.theme.WARM_WHITE)
+            if !locked {
+                v.on_key(.Up, ui.Mods {}, .Step { field, up: true })
+                v.on_key(.Down, ui.Mods {}, .Step { field, up: false })
+            }
+            v.col("steps", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fill }) { mut v =>
+                stepper(mut v, "up", "Increase $label", field, true, locked)
+                stepper(mut v, "down", "Decrease $label", field, false, locked)
+            }
+        }
+        v.spacer("foot", .Fill, .Fixed { pt: 10.0 })
+        let line = v.style(ui.Style { bg: if focused { .Some(clickity.theme.ink(clickity.theme.SIGNAL)) } else { .None } })
+        v.rect("line", ui.Box { h: .Fixed { pt: 2.0 }, style: line })
+        v.decorative()
+    }
+}
+
+/// A frameless number input that fills its row. While locked it is plain text.
+priv fn number_input(
+    a: App, mut v: ui.View<Msg>, label: str, field: Field, locked: bool,
+    f: clickity.theme.Face, size: f32, align: ui.TextAlign, rgb: u32,
+) {
+    let font = ui.Font.aligned(size, f.slot(), align)
+    let clear = ui.Color.clear()
+    let style = v.style(ui.Style {
+        font, color: .Some(clickity.theme.ink(rgb)), pad: ui.Insets.zero()
+        bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear)
+    })
+    let text = a.form.text(field)
+    if locked {
+        v.row("input", ui.Box { h: .Fill, align: .Center }) { mut v => v.text_box("text", text, .Fill, .Hug, style) }
+        v.describe_label(label)
+    } else {
+        v.field("input", label, text, ui.FieldSpec { w: .Fill, h: .Fill, font: .Some(font), style }) { move text =>
+            Msg.Typed { field, text }
+        }
+    }
+}
+
+priv fn stepper(mut v: ui.View<Msg>, key: str, label: str, field: Field, up: bool, locked: bool) {
+    let hot = !locked && v.is_hovered(v.scope_id().child(key))
+    let style = v.style(ui.Style {
+        bg: .Some(clickity.theme.ink(if hot { clickity.theme.GRAPHITE_ACTIVE } else { clickity.theme.GRAPHITE_RAISED }))
+        border_w: 1.0, border: .Some(clickity.theme.ink(clickity.theme.BORDER_SOFT))
+        radii: .Some(if up { ui.CornerRadii.new(7.0, 7.0, 0.0, 0.0) } else { ui.CornerRadii.new(0.0, 0.0, 7.0, 7.0) })
+    })
+    v.row(key, ui.Box { h: .Fill, align: .Center, justify: .Center, style }) { mut v =>
+        clickity.icons.draw(mut v, "icon", if up { .ChevronUp } else { .ChevronDown }, 13.0,
+            clickity.theme.ink(if hot { clickity.theme.SIGNAL } else { clickity.theme.WARM_WHITE }))
+    }
+    if !locked { v.on_click(.Step { field, up }) }
+    v.describe_label(label)
+}
+
+/// One raised frame of adjoining options. The selected option fills with the signal colour.
+@inline
+priv fn rail(mut v: ui.View<Msg>, key: str, items: (mut ui.View<Msg>) -> ()) {
+    v.row(key, ui.Box { h: .Fixed { pt: 45.0 }, style: raised(mut v), pad: ui.Insets.all(1.0) }) { mut v => items(mut v) }
+}
+
+priv fn raised(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(clickity.theme.ink(clickity.theme.GRAPHITE_RAISED)), radius: 9.0
+        border_w: 1.0, border: .Some(clickity.theme.ink(clickity.theme.BORDER_SOFT))
+        shadow_blur: 16.0, shadow_dy: 7.0, shadow_alpha: 0.12
+    })
+}
+
+priv fn option(
+    mut v: ui.View<Msg>, label: str, glyph: Option<clickity.icons.Icon>, first: bool, last: bool,
+    selected: bool, locked: bool, move msg: Msg,
+) {
+    let left: f32 = if first { 8.0 } else { 0.0 }
+    let right: f32 = if last { 8.0 } else { 0.0 }
+    // A locked option keeps 46% of its colours. Mixing them here keeps its label readable.
+    let strength: f32 = if locked { 0.46 } else { 1.0 }
+    let fill = clickity.theme.blend(if selected { clickity.theme.SIGNAL } else { clickity.theme.GRAPHITE_RAISED }, strength, clickity.theme.GRAPHITE_RAISED)
+    let ink = fill.mix_srgb(clickity.theme.ink(if selected { clickity.theme.SIGNAL_INK } else { clickity.theme.BRIGHT_STEEL }), strength)
+    let style = v.style(ui.Style { bg: .Some(fill), radii: .Some(ui.CornerRadii.new(left, right, right, left)) })
+    let copy = v.style(ui.Style { font: (if selected { clickity.theme.Face.Manrope740 } else { clickity.theme.Face.Manrope620 }).at(12.0), color: .Some(ink) })
+    if !first { seam(mut v, "seam-$label", clickity.theme.ink(clickity.theme.SEGMENT_DIVIDER)) }
+    v.row(label, ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center, style }) { mut v =>
+        if glyph is .Some(icon) { clickity.icons.draw(mut v, "icon", icon, 19.0, ink) }
+        v.text("text", label, copy)
+    }
+    if !locked { v.on_click(move msg) }
+    v.describe_radio(selected)
+    v.describe_label(label)
+}
+
+priv fn mouse_rail(a: App, mut v: ui.View<Msg>) {
+    let locked = a.locked()
+    let now = a.form.button
+    rail(mut v, "mouse") { mut v =>
+        option(mut v, "Left", .Some(.Mouse(.Left)), true, false, now is .Left, locked, .PickButton(.Left))
+        option(mut v, "Middle", .Some(.Mouse(.Middle)), false, false, now is .Middle, locked, .PickButton(.Middle))
+        option(mut v, "Right", .Some(.Mouse(.Right)), false, true, now is .Right, locked, .PickButton(.Right))
+    }
+}
+
+/// The raised frame shared by the clicks and coordinate inputs.
+priv fn input_frame(mut v: ui.View<Msg>, focused: bool, off: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(clickity.theme.ink(clickity.theme.GRAPHITE_RAISED)), radius: 9.0
+        border_w: 1.0, border: .Some(clickity.theme.ink(if focused { clickity.theme.SIGNAL } else { clickity.theme.BORDER_SOFT }))
+        opacity: if off { clickity.theme.LOCKED } else { 1.0 }
+    })
+}
+
+priv fn repeat_rail(a: App, mut v: ui.View<Msg>) {
+    let locked = a.locked()
+    let counting = a.form.repeat_mode is .Count
+    v.col("repeat", ui.Box {}) { mut v =>
+        v.row("row", ui.Box { gap: 8.0 }) { mut v =>
+            rail(mut v, "mode") { mut v =>
+                option(mut v, "Until stopped", .Some(.Infinity), true, false, !counting, locked, .PickRepeat(.UntilStopped))
+                option(mut v, "Count", .None, false, true, counting, locked, .PickRepeat(.Count))
+            }
+            let focused = a.focus == v.scope_id().child("clicks").child("input")
+            let frame = input_frame(mut v, focused, locked || !counting)
+            v.col("clicks", ui.Box { w: .Fixed { pt: 98.0 }, h: .Fixed { pt: 45.0 }, style: frame, pad: ui.Insets { left: 11.0, top: 4.0, right: 11.0, bottom: 2.0 } }) { mut v =>
+                v.text("label", "CLICKS", v.style(face(.Manrope700, 8.0, clickity.theme.MUTED_STEEL)))
+                number_input(a, mut v, "Clicks", .RepeatCount, locked || !counting, .Roboto620, 18.0, .Center, clickity.theme.WARM_WHITE)
+            }
+        }
+        note(mut v, "problem", problem(a, a.form.problems().repeat), clickity.theme.DANGER)
+    }
+}
+
+priv fn position_rail(a: App, mut v: ui.View<Msg>) {
+    let locked = a.locked()
+    let fixed = a.form.position_mode is .Fixed
+    v.col("position", ui.Box {}) { mut v =>
+        rail(mut v, "mode") { mut v =>
+            option(mut v, "Follow cursor", .None, true, false, !fixed, locked, .PickPosition(.Current))
+            option(mut v, "Fixed position", .None, false, true, fixed, locked, .PickPosition(.Fixed))
+        }
+        if fixed {
+            v.row("target", ui.Box { gap: 7.0, align: .Center, pad: ui.Insets { top: 8.0 } }) { mut v =>
+                v.row("help", ui.Box { align: .Center }) { mut v =>
+                    let plain = v.style(face(.Manrope400, 9.0, clickity.theme.MUTED_STEEL))
+                    v.text("before", "Move the pointer anywhere, then press ", plain)
+                    v.text("key", display_label(a.saved.capture_hotkey), v.style(face(.Manrope700, 9.0, clickity.theme.BRIGHT_STEEL)))
+                    v.text("after", " to capture it.", plain)
+                }
+                axis_input(a, mut v, "X", .X, locked)
+                axis_input(a, mut v, "Y", .Y, locked)
+            }
+        }
+        let error = if a.capture_error is .Some(_) { a.capture_error.clone() } else { problem(a, a.form.problems().position) }
+        note(mut v, "problem", error, clickity.theme.DANGER)
+    }
+}
+
+priv fn axis_input(a: App, mut v: ui.View<Msg>, axis: str, field: Field, locked: bool) {
+    let focused = a.focus == v.scope_id().child(axis).child("input")
+    let frame = input_frame(mut v, focused, locked)
+    v.row(axis, ui.Box { w: .Fixed { pt: 74.0 }, h: .Fixed { pt: 34.0 }, gap: 6.0, align: .Center, style: frame, pad: ui.Insets { left: 9.0, right: 7.0 } }) { mut v =>
+        v.text("axis", axis, v.style(face(.Manrope760, 9.0, clickity.theme.MUTED_STEEL)))
+        number_input(a, mut v, axis, field, locked, .Roboto620, 14.0, .Left, clickity.theme.WARM_WHITE)
+    }
+}
+
+/// The dock's status line, and a detail for problems.
+pub fn App.status(a: App) -> (str, Option<str>) {
+    if a.countdown is .Some(c) { return ("Starting in ${c.left}…", .None) }
+    let s = a.snapshot
+    let warning: Option<str> = if a.run_ready { .None } else { .Some("${display_label(a.saved.hotkey)} is not available. Change it in Settings.") }
+    match s.phase {
+        .Running => (match s.target {
+            .Some(target) => "${s.completed} of $target clicks"
+            .None => plural(s.completed, "click")
+        }, warning)
+        .Error => ("Clickity stopped", .Some(s.message.clone() ?? "Check the settings and try again."))
+        .Idle => (s.message.clone() ?? "Ready when you are", warning)
+    }
+}
+
+const DOCK_HEIGHT: f32 = 56.0
+const DOCK_GAP: f32 = 8.0
+
+/// The run dock with the settings button beside it.
+priv fn dock(a: App, narrow: bool, mut v: ui.View<Msg>) {
+    let busy = a.locked()
+    let off = !busy && a.form.problems().any()
+    let side: f32 = if narrow { 10.0 } else { 16.0 }
+    let (status, detail) = a.status()
+    let action = if a.countdown is .Some(_) { "Cancel start" } else {
+        match a.snapshot.phase { .Running => "Stop clicking", .Error => "Try again", .Idle => "Start clicking" }
+    }
+    let keys = display_label(a.saved.hotkey)
+    let icon: f32 = if narrow { 22.0 } else { 28.0 }
+    let gap: f32 = if narrow { 8.0 } else { 12.0 }
+    let half = (v.width() - (if narrow { 28.0 } else { 36.0 }) - DOCK_HEIGHT - DOCK_GAP - 1.0) / 2.0
+    let label = label_font(mut v, action, keys, half - side * 2.0 - icon - gap * 2.0, if narrow { 18.0 } else { 20.0 })
+    let bar = v.style(signal_surface())
+    v.row("dock", ui.Box { h: .Fixed { pt: DOCK_HEIGHT }, gap: DOCK_GAP }) { mut v =>
+        v.row("run", ui.Box { h: .Fill, style: bar }) { mut v =>
+            v.row("status", ui.Box { h: .Fill, gap: if narrow { 8.0 } else { 10.0 }, align: .Center, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+                status_dot(mut v, busy)
+                v.col("copy", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text("title", status, v.style(face(.Manrope800, 12.0, clickity.theme.SIGNAL_INK)))
+                    v.describe_live_polite()
+                    if detail is .Some(detail) {
+                        v.text("detail", detail, v.style(ui.Style { opacity: 0.85, ..face(.Manrope650, 8.0, clickity.theme.SIGNAL_INK) }))
+                    }
+                }
+            }
+            seam(mut v, "seam", clickity.theme.blend(clickity.theme.SIGNAL_INK, 0.28, clickity.theme.SIGNAL))
+            let button = v.style(ui.Style {
+                radii: .Some(ui.CornerRadii.new(0.0, 12.0, 12.0, 0.0))
+                hover_bg: if off { .None } else { .Some(clickity.theme.blend(0xffffff, 0.12, clickity.theme.SIGNAL)) }
+            })
+            v.row("action", ui.Box { h: .Fill, gap, align: .Center, justify: .Center, style: button, pad: ui.Insets.xy(side, 0.0) }) { mut v =>
+                let ink = clickity.theme.blend(clickity.theme.SIGNAL_INK, if off { 0.44 } else { 1.0 }, clickity.theme.SIGNAL)
+                clickity.icons.draw(mut v, "icon", if a.snapshot.phase is .Running { .Stop } else { .Play }, icon, ink)
+                v.text("label", action, v.style(ui.Style { font: label, color: .Some(ink) }))
+                let cap = v.style(ui.Style { radius: 5.0, border_w: 1.0, border: .Some(clickity.theme.blend(clickity.theme.SIGNAL_INK, 0.28, clickity.theme.SIGNAL)) })
+                v.row("key", ui.Box { w: .Hug, style: cap, pad: ui.Insets.xy(7.0, 3.0) }) { mut v =>
+                    v.text("text", keys, v.style(ui.Style { font: clickity.theme.Face.Roboto650.at(10.0), color: .Some(ink) }))
+                }
+            }
+            if !off { v.on_click(.Act) }
+            v.describe_label(action)
+        }
+        settings_button(mut v)
+    }
+}
+
+priv fn signal_surface() -> ui.Style {
+    ui.Style {
+        bg: .Some(clickity.theme.ink(clickity.theme.SIGNAL)), radius: 12.0
+        shadow_blur: 36.0, shadow_dy: 14.0, shadow_alpha: 0.22
+    }
+}
+
+priv fn settings_button(mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { hover_bg: .Some(clickity.theme.blend(0xffffff, 0.12, clickity.theme.SIGNAL)), ..signal_surface() })
+    v.row("settings", ui.Box { w: .Fixed { pt: DOCK_HEIGHT }, h: .Fill, align: .Center, justify: .Center, style }) { mut v =>
+        clickity.icons.draw(mut v, "icon", .Gear, 22.0, clickity.theme.ink(clickity.theme.SIGNAL_INK))
+    }
+    v.on_click(.OpenSettings)
+    v.describe_label("Settings")
+}
+
+/// The largest dock label that stays on one line beside the icon and a keycap for `keys`.
+priv fn label_font(mut v: ui.View<Msg>, label: str, keys: str, room: f32, largest: f32) -> ui.Font {
+    let left = room - v.measure_text(keys, clickity.theme.Face.Roboto650.at(10.0)) - 14.0
+    for size in [20.0f32, 18.0, 16.0, 14.0] {
+        let font = clickity.theme.Face.Manrope800.at(size)
+        if size <= largest && v.measure_text(label, font) <= left { return font }
+    }
+    clickity.theme.Face.Manrope800.at(12.0)
+}
+
+/// A dot that breathes while Clickity is starting or running.
+priv fn status_dot(mut v: ui.View<Msg>, busy: bool) {
+    let drift: ui.canvas.Drift = if busy { .Breathe { period_ns: 1_400_000_000, low: 0.45 } } else { .Still }
+    v.canvas_static("dot", ui.Size { w: 16.0, h: 16.0 }) { mut c =>
+        let ink = clickity.theme.ink(clickity.theme.SIGNAL_INK)
+        // A stroke as wide as its radius twice over is a disc.
+        c.arc(ui.canvas.Pt.new(8.0, 8.0), 4.0, 0.0, std.f32.TAU, ui.canvas.StrokeStyle { width: 8.0, ink, drift })
+    }
+    v.decorative()
+}
+
+priv fn settings_dialog(a: App, mut v: ui.View<Msg>) {
+    let scrim = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0x08090a, 0.84)) })
+    v.stack("settings", ui.Box { h: .Fill, style: scrim }) { mut v =>
+        v.rect("backdrop", ui.Box.fill())
+        v.on_click(.CloseSettings)
+        v.decorative()
+        v.col("center", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+            v.row("middle", ui.Box { justify: .Center }) { mut v =>
+                let panel = v.style(ui.Style {
+                    overlay: true, bg: .Some(clickity.theme.ink(clickity.theme.GRAPHITE)), radius: 14.0
+                    border_w: 1.0, border: .Some(clickity.theme.ink(clickity.theme.BORDER))
+                })
+                v.col("panel", ui.Box { max_w: 430.0, style: panel, pad: ui.Insets { left: 18.0, top: 16.0, right: 18.0, bottom: 18.0 } }) { mut v =>
+                    v.describe_dialog()
+                    if a.recording is .None { v.key(.Escape, ui.Mods {}, .CloseSettings) }
+                    v.row("head", ui.Box { align: .Center, pad: ui.Insets { bottom: 14.0 } }) { mut v =>
+                        v.text("title", "Settings", v.style(face(.Manrope780, 16.0, clickity.theme.WARM_WHITE)))
+                        v.space()
+                        icon_button(mut v, "close", "Close settings", .Close, 12.0, ui.Box.fixed(26.0, 26.0), .CloseSettings)
+                    }
+                    shortcut_row(a, mut v, "run", .Run, "Start / stop shortcut", "Works while Clickity is in the background.")
+                    v.spacer("gap", .Fill, .Fixed { pt: 10.0 })
+                    shortcut_row(a, mut v, "capture", .Capture, "Capture position shortcut", "Saves the pointer coordinates from anywhere.")
+                }
+                if a.recording is .Some(_) {
+                    v.on_input_masked(ui.InputMask.keys().union(ui.InputMask.of(.Text))) { move e => recorder_reply(e) }
+                }
+            }
+        }
+    }
+}
+
+/// Every keystroke belongs to the recorder while it has focus.
+priv fn recorder_reply(e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Key { key, .. } => .Send(.Recorded { key, mods: e.mods })
+        .Text { text } => if text.len() == 1 {
+            .Send(.Recorded { key: .Char { ch: std.text.ascii_lower_str(text).byte(0).to_u32() }, mods: e.mods })
+        } else { .Take }
+        _ => .Pass
+    }
+}
+
+priv fn shortcut_row(a: App, mut v: ui.View<Msg>, key: str, kind: ShortcutKind, title: str, detail: str) {
+    let recording: Option<Recording> = match a.recording { .Some(r) if r.kind == kind => .Some(r), _ => .None }
+    let active = recording is .Some(_)
+    let off = a.locked() && !active
+    let frame = v.style(ui.Style { radius: 10.0, border_w: 1.0, border: .Some(clickity.theme.ink(clickity.theme.BORDER)) })
+    v.col(key, ui.Box { min_h: 56.0, style: frame, pad: ui.Insets.xy(12.0, 10.0) }) { mut v =>
+        v.row("line", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            v.col("copy", ui.Box { gap: 3.0 }) { mut v =>
+                v.text("title", title, v.style(face(.Manrope740, 14.0, clickity.theme.WARM_WHITE)))
+                v.text("detail", detail, v.style(face(.Manrope400, 9.0, clickity.theme.MUTED_STEEL)))
+            }
+            v.text("key", if active { "…" } else { display_label(a.accelerator(kind)) }, v.style(face(.Roboto650, 18.0, clickity.theme.WARM_WHITE)))
+            let label = if active { "Cancel" } else { "Change" }
+            let button = v.style(ui.Style {
+                bg: .Some(clickity.theme.ink(clickity.theme.GRAPHITE_RAISED)), hover_bg: .Some(clickity.theme.ink(clickity.theme.GRAPHITE_ACTIVE))
+                radius: 9.0, border_w: 1.0, border: .Some(clickity.theme.ink(clickity.theme.BORDER_SOFT))
+                hover_border: .Some(clickity.theme.ink(clickity.theme.BORDER_HOVER)), opacity: if off { clickity.theme.LOCKED } else { 1.0 }
+            })
+            v.row("change", ui.Box { w: .Hug, h: .Fixed { pt: 34.0 }, align: .Center, style: button, pad: ui.Insets.xy(13.0, 0.0) }) { mut v =>
+                v.text("text", label, v.style(face(.Manrope700, 10.0, clickity.theme.BRIGHT_STEEL)))
+            }
+            if !off { v.on_click(.Record(kind)) }
+            v.describe_label("$label: $title")
+        }
+        let prompt: Option<str> = match recording {
+            .Some(r) => .Some(if r.refused { "Press another shortcut · Esc to cancel" } else { "Press a shortcut · Esc to cancel" })
+            .None => .None
+        }
+        note(mut v, "prompt", prompt, clickity.theme.MUTED_STEEL)
+        note(mut v, "error", a.shortcut_error(kind), clickity.theme.DANGER)
+    }
+}

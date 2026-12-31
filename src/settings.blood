@@ -1,0 +1,211 @@
+/// The saved preferences, the form as typed, its validation rules, and the interval summary.
+namespace clickity
+
+pub const DEFAULT_RUN_SHORTCUT: str = "F6"
+pub const DEFAULT_CAPTURE_SHORTCUT: str = "F7"
+
+pub const INTERVAL_RANGE_ERROR: str = "Enter whole numbers within the shown ranges."
+pub const INTERVAL_ZERO_ERROR: str = "Set an interval greater than 0."
+pub const REPEAT_ERROR: str = "Enter a whole number from 1 to 1,000,000,000."
+pub const POSITION_ERROR: str = "Enter valid whole-number X and Y coordinates."
+
+const MAX_REPEAT_COUNT: i64 = 1_000_000_000
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum RepeatKind { Count, UntilStopped }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum PositionKind { Current, Fixed }
+
+/// Everything Clickity remembers between launches. Only valid forms are saved.
+@derive(Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Settings {
+    pub hours: i64 = 0
+    pub minutes: i64 = 0
+    pub seconds: i64 = 1
+    pub milliseconds: i64 = 0
+    pub button: ClickButton = .Left
+    pub repeat_mode: RepeatKind = .Count
+    pub repeat_count: i64 = 10
+    pub position_mode: PositionKind = .Current
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub hotkey: str = "F6"
+    pub capture_hotkey: str = "F7"
+}
+
+/// A `settings.json` in the folder each system keeps app settings in.
+pub fn settings_path() -> Option<str> needs { std.sys.Env } {
+    let dir: Option<str> = match std.os.target() {
+        .Windows => std.sys.Env.var("APPDATA")
+        .MacOs => in_home("Library/Application Support")
+        _ => match std.sys.Env.var("XDG_CONFIG_HOME") {
+            .Some(dir) if dir.starts_with("/") => .Some(dir)
+            _ => in_home(".config")
+        }
+    }
+    match dir {
+        .Some(dir) if dir != "" => .Some(std.path.join(std.path.join(dir, "clickity"), "settings.json"))
+        _ => .None
+    }
+}
+
+priv fn in_home(folder: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var("HOME") {
+        .Some(home) if home != "" => .Some(std.path.join(home, folder))
+        _ => .None
+    }
+}
+
+/// Reads the saved settings, falling back to the defaults when none are readable.
+pub fn Settings.load() -> Settings needs { std.sys.Env, std.sys.Fs } {
+    let .Some(path) = settings_path() else { return Settings {} }
+    let text = std.sys.Fs.read_text(path) ?? return Settings {}
+    std.json.decode<Settings>(text) ?? Settings {}
+}
+
+pub fn Settings.save(s: Settings) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(path) = settings_path() else { return }
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    let json = std.json.encode(s)
+    std.sys.write_text(path, std.json.format_pretty(json) ?? json)?
+}
+
+/// The form as typed. Numeric fields stay text so a half-finished edit is never rewritten.
+@derive(Eq, Show)
+pub struct Draft {
+    pub hours: str = "0"
+    pub minutes: str = "0"
+    pub seconds: str = "1"
+    pub milliseconds: str = "0"
+    pub button: ClickButton = .Left
+    pub repeat_mode: RepeatKind = .Count
+    pub repeat_count: str = "10"
+    pub position_mode: PositionKind = .Current
+    pub x: str = "0"
+    pub y: str = "0"
+}
+
+@derive(Eq, Show)
+pub struct Problems {
+    pub interval: Option<str> = .None
+    pub repeat: Option<str> = .None
+    pub position: Option<str> = .None
+}
+
+pub fn Problems.any(p: Problems) -> bool {
+    p.interval is .Some(_) || p.repeat is .Some(_) || p.position is .Some(_)
+}
+
+pub fn Draft.from_settings(s: Settings) -> Draft {
+    Draft {
+        hours: "${s.hours}", minutes: "${s.minutes}", seconds: "${s.seconds}", milliseconds: "${s.milliseconds}"
+        button: s.button, repeat_mode: s.repeat_mode, repeat_count: "${s.repeat_count}"
+        position_mode: s.position_mode, x: "${s.x}", y: "${s.y}"
+    }
+}
+
+/// Blank and non-integer text counts as missing.
+pub fn parse_field(text: str) -> Option<i64> {
+    try { Option<i64>.Some(std.num.parse_i64(text.trim())?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None }
+}
+
+/// Whether a field may hold `text` while it is being typed.
+pub fn typeable(text: str, signed: bool) -> bool {
+    let from: u64 = if signed && text.starts_with("-") { 1 } else { 0 }
+    for i in from..text.len() {
+        let c = text.byte(i)
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+priv fn within(text: str, low: i64, high: i64) -> Option<i64> {
+    match parse_field(text) {
+        .Some(n) if n >= low && n <= high => .Some(n)
+        _ => .None
+    }
+}
+
+priv fn coordinate(text: str) -> Option<i64> {
+    within(text, std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+}
+
+/// The interval in milliseconds, or `.None` while any part is missing or out of range.
+pub fn Draft.interval_ms(d: Draft) -> Option<i64> {
+    let .Some(hours) = within(d.hours, 0, 9_999) else { return .None }
+    let .Some(minutes) = within(d.minutes, 0, 59) else { return .None }
+    let .Some(seconds) = within(d.seconds, 0, 59) else { return .None }
+    let .Some(millis) = within(d.milliseconds, 0, 999) else { return .None }
+    .Some(hours * 3_600_000 + minutes * 60_000 + seconds * 1_000 + millis)
+}
+
+pub fn Draft.problems(d: Draft) -> Problems {
+    let p = Problems {}
+    match d.interval_ms() {
+        .None => p.interval = .Some(INTERVAL_RANGE_ERROR)
+        .Some(ms) => if ms == 0 { p.interval = .Some(INTERVAL_ZERO_ERROR) }
+    }
+    if d.repeat_mode is .Count && within(d.repeat_count, 1, MAX_REPEAT_COUNT) is .None {
+        p.repeat = .Some(REPEAT_ERROR)
+    }
+    if d.position_mode is .Fixed && (coordinate(d.x) is .None || coordinate(d.y) is .None) {
+        p.position = .Some(POSITION_ERROR)
+    }
+    p
+}
+
+/// The engine configuration for this form, or `.None` while it has problems.
+pub fn Draft.config(d: Draft) -> Option<ClickConfig> {
+    if d.problems().any() { return .None }
+    let .Some(interval) = d.interval_ms() else { return .None }
+    let clicks: Option<u64> = match d.repeat_mode {
+        .UntilStopped => .None
+        .Count => match parse_field(d.repeat_count) { .Some(n) => .Some(n.to_u64()), .None => return .None }
+    }
+    let target: Target = match d.position_mode {
+        .Current => .Current
+        .Fixed => {
+            let .Some(x) = coordinate(d.x) else { return .None }
+            let .Some(y) = coordinate(d.y) else { return .None }
+            .Fixed { x: x.to_i32(), y: y.to_i32() }
+        }
+    }
+    .Some(ClickConfig { interval_ms: interval.to_u64(), button: d.button, clicks, target })
+}
+
+/// Copies a valid form into `s`. Fields the current modes ignore keep their saved values
+/// when they are blank.
+pub fn Draft.apply_to(d: Draft, mut s: Settings) {
+    s.hours = parse_field(d.hours) ?? s.hours
+    s.minutes = parse_field(d.minutes) ?? s.minutes
+    s.seconds = parse_field(d.seconds) ?? s.seconds
+    s.milliseconds = parse_field(d.milliseconds) ?? s.milliseconds
+    s.button = d.button
+    s.repeat_mode = d.repeat_mode
+    s.repeat_count = parse_field(d.repeat_count) ?? s.repeat_count
+    s.position_mode = d.position_mode
+    s.x = parse_field(d.x) ?? s.x
+    s.y = parse_field(d.y) ?? s.y
+}
+
+/// Natural-language interval copy, such as "1 minute 30 seconds" or "250 ms".
+pub fn format_duration(ms: i64) -> str {
+    if ms <= 0 { return "Not set" }
+    if ms < 1_000 { return "$ms ms" }
+    let rest = ms.to_u64()
+    let parts: Vec<str> = []
+    for unit in [(3_600_000u64, "hour"), (60_000u64, "minute"), (1_000u64, "second")] {
+        let amount = rest / unit.0
+        if amount > 0 {
+            parts.push(plural(amount, unit.1))
+            rest = rest % unit.0
+        }
+        if parts.len() == 2 { break }
+    }
+    if rest > 0 && parts.len() < 2 { parts.push("$rest ms") }
+    std.text.join(parts, " ")
+}

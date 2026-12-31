@@ -1,0 +1,273 @@
+/// The window's state, its messages, and what each one does.
+namespace clickity
+
+pub const COUNTDOWN_SECONDS: u8 = 3
+
+@derive(Copy, Eq, Show)
+pub enum Field { Hours, Minutes, Seconds, Milliseconds, RepeatCount, X, Y }
+
+/// The largest value a stepper reaches.
+pub fn Field.max(f: Field) -> i64 {
+    match f { .Hours => 9_999, .Milliseconds => 999, _ => 59 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Countdown { pub left: u8, pub id: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Recording { pub kind: ShortcutKind, pub refused: bool = false }
+
+pub struct App {
+    pub form: Draft = Draft {}
+    /// The last valid form, which is what gets saved.
+    pub saved: Settings = Settings {}
+    pub snapshot: Snapshot = Snapshot {}
+    pub countdown: Option<Countdown> = .None
+    pub countdowns: u64 = 0
+    pub show_problems: bool = false
+    pub capture_error: Option<str> = .None
+    pub settings_open: bool = false
+    pub recording: Option<Recording> = .None
+    pub run_error: Option<str> = .None
+    /// Whether the start/stop shortcut is registered. Without it only the dock can stop a run.
+    pub run_ready: bool = true
+    pub capture_shortcut_error: Option<str> = .None
+    /// The control with keyboard focus, for drawing focus states.
+    pub focus: ui.Id = ui.Id.none()
+}
+
+pub enum Msg {
+    Typed { field: Field, text: str }
+    Step { field: Field, up: bool }
+    FieldLeft
+    PickButton(ClickButton)
+    PickRepeat(RepeatKind)
+    PickPosition(PositionKind)
+    /// The dock button: start, cancel the countdown, or stop.
+    Act
+    CountedDown(u64)
+    EngineChanged
+    OpenSettings
+    CloseSettings
+    Record(ShortcutKind)
+    Recorded { key: ui.KeyIn, mods: ui.Mods }
+}
+
+pub fn App.locked(a: App) -> bool { a.snapshot.phase is .Running || a.countdown is .Some(_) }
+
+pub fn App.accelerator(a: App, kind: ShortcutKind) -> str {
+    match kind { .Run => a.saved.hotkey.clone(), .Capture => a.saved.capture_hotkey.clone() }
+}
+
+pub fn App.shortcut_error(a: App, kind: ShortcutKind) -> view Option<str> {
+    match kind { .Run => a.run_error, .Capture => a.capture_shortcut_error }
+}
+
+priv fn App.set_shortcut_error(mut a: App, kind: ShortcutKind, move error: Option<str>) {
+    match kind {
+        .Run => a.run_error = move error
+        .Capture => a.capture_shortcut_error = move error
+    }
+}
+
+pub fn Draft.text(d: Draft, field: Field) -> view str {
+    match field {
+        .Hours => d.hours, .Minutes => d.minutes, .Seconds => d.seconds, .Milliseconds => d.milliseconds
+        .RepeatCount => d.repeat_count, .X => d.x, .Y => d.y
+    }
+}
+
+priv fn Draft.set_text(mut d: Draft, field: Field, move text: str) {
+    match field {
+        .Hours => d.hours = move text
+        .Minutes => d.minutes = move text
+        .Seconds => d.seconds = move text
+        .Milliseconds => d.milliseconds = move text
+        .RepeatCount => d.repeat_count = move text
+        .X => d.x = move text
+        .Y => d.y = move text
+    }
+}
+
+/// Loads the saved settings and registers both shortcuts.
+pub fn App.load() -> App needs { Device, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let saved = Settings.load()
+    let a = App { form: Draft.from_settings(saved), saved: saved.clone() }
+    a.restore(.Run)
+    a.restore(.Capture)
+    if a.saved != saved { a.save() }
+    a
+}
+
+/// Registers a saved shortcut, or its default when the saved one is unavailable.
+priv fn App.restore(mut a: App, kind: ShortcutKind) needs { Device } {
+    let other = a.accelerator(kind.other())
+    let error = try { bind_shortcut(kind, a.accelerator(kind), other)?; return } catch { DeviceError { message } => message }
+    let fallback = kind.default_accelerator()
+    let restored = a.accelerator(kind) != fallback && (try { bind_shortcut(kind, fallback, other)?; true } catch { DeviceError { .. } => false })
+    a.set_shortcut_error(kind, .Some(if restored { error } else {
+        "$fallback could not be registered. Choose another shortcut: $error"
+    }))
+    // With neither registered, the saved one is kept for the next launch.
+    if restored { a.set_accelerator(kind, fallback) } else if kind is .Run { a.run_ready = false }
+}
+
+priv fn App.set_accelerator(mut a: App, kind: ShortcutKind, accelerator: str) {
+    match kind {
+        .Run => a.saved.hotkey = accelerator.clone()
+        .Capture => a.saved.capture_hotkey = accelerator.clone()
+    }
+}
+
+priv fn App.save(a: App) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try { a.saved.save()? } catch {
+        std.sys.IoError { path, .. } => std.sys.Stdio.eprintln("Could not save settings to $path")
+    }
+}
+
+/// Saves a valid form and hands it to the engine. An invalid form only redraws.
+priv fn App.form_changed(mut a: App, core: Mutex<Core>) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let .Some(config) = a.form.config() else { return }
+    a.form.apply_to(mut a.saved)
+    a.save()
+    a.snapshot = core.with { mut c =>
+        c.clear_error()
+        c.configure(config)
+        c.snapshot.clone()
+    }
+}
+
+priv fn App.act(mut a: App, core: Mutex<Core>, mut cmds: ui.Cmds<Msg>) needs { Device, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if a.snapshot.phase is .Running {
+        a.snapshot = core.with { mut c =>
+            c.stop()
+            c.snapshot.clone()
+        }
+        // Lets the engine go idle now rather than when the next click would have been due.
+        Device.wake()
+        return
+    }
+    if a.countdown is .Some(_) {
+        a.countdown = .None
+        return
+    }
+    a.show_problems = true
+    if a.form.problems().any() { return }
+    a.form_changed(core)
+    // Following the cursor needs a moment to move the pointer off the start button.
+    if a.form.position_mode is .Current {
+        a.countdowns += 1
+        a.countdown = .Some(Countdown { left: COUNTDOWN_SECONDS, id: a.countdowns })
+        cmds.after(std.time.millis(1_000), .CountedDown(a.countdowns))
+    } else {
+        a.start(core)
+    }
+}
+
+priv fn App.start(mut a: App, core: Mutex<Core>) needs { Device } {
+    a.snapshot = core.with { mut c =>
+        c.start(Device.now_ns())
+        c.snapshot.clone()
+    }
+    Device.wake()
+}
+
+priv fn App.engine_changed(mut a: App, core: Mutex<Core>) needs { Device, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let (snapshot, captured, pressed) = core.with { mut c =>
+        (c.snapshot.clone(), std.mem.replace(mut c.captured, .None), std.mem.replace(mut c.pressed, .None))
+    }
+    if pressed is .Some(kind) && a.recording is .Some(r) { a.assign(r.kind, a.accelerator(kind)) }
+    // A capture during the countdown is ignored. The engine ignores those during a run.
+    let counting = a.countdown is .Some(_)
+    // A run started from the shortcut supersedes a pending countdown, even if it is over already.
+    if snapshot.runs != a.snapshot.runs { a.countdown = .None }
+    a.snapshot = snapshot
+    match captured {
+        .Some(.At { x, y }) => if !counting {
+            a.form.x = "$x"
+            a.form.y = "$y"
+            a.capture_error = .None
+            a.form_changed(core)
+        }
+        .Some(.Failed(message)) => a.capture_error = .Some(message)
+        .None => ()
+    }
+}
+
+priv fn App.end_recording(mut a: App) {
+    // An error on screen came from this recording, since starting one clears it.
+    if a.recording is .Some(r) { a.set_shortcut_error(r.kind, .None) }
+    a.recording = .None
+}
+
+priv fn App.record(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { Device, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let .Some(r) = a.recording else { return }
+    match record_key(key, mods) {
+        .Ignored => ()
+        .Cancel => a.end_recording()
+        .NeedsModifier => a.set_shortcut_error(r.kind, .Some("Use a modifier combination or a function key."))
+        .Accelerator(accelerator) => a.assign(r.kind, accelerator)
+    }
+}
+
+/// Finishes a recording with `accelerator`, or says why it cannot be used and keeps recording.
+priv fn App.assign(mut a: App, kind: ShortcutKind, accelerator: str) needs { Device, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        bind_shortcut(kind, accelerator, a.accelerator(kind.other()))?
+        a.set_accelerator(kind, accelerator)
+        if kind is .Run { a.run_ready = true }
+        a.save()
+        a.end_recording()
+    } catch {
+        DeviceError { message } => {
+            a.set_shortcut_error(kind, .Some(message))
+            a.recording = .Some(Recording { kind, refused: true })
+        }
+    }
+}
+
+pub fn App.update(
+    mut a: App, core: Mutex<Core>, move msg: Msg, mut cmds: ui.Cmds<Msg>,
+) needs { Device, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match move msg {
+        .Typed { field, text } => if !a.locked() && typeable(text, field is .X | .Y) {
+            a.form.set_text(field, move text)
+            a.form_changed(core)
+        }
+        .Step { field, up } => if !a.locked() {
+            let now = parse_field(a.form.text(field)) ?? 0
+            let next = std.num.clamp<i64>(if up { now + 1 } else { now - 1 }, 0, field.max())
+            a.form.set_text(field, "$next")
+            a.form_changed(core)
+        }
+        .FieldLeft => a.show_problems = true
+        .PickButton(button) => { a.form.button = button; a.form_changed(core) }
+        .PickRepeat(mode) => { a.form.repeat_mode = mode; a.form_changed(core) }
+        .PickPosition(mode) => { a.form.position_mode = mode; a.form_changed(core) }
+        .Act => a.act(core, mut cmds)
+        .CountedDown(id) => if a.countdown is .Some(c) && c.id == id {
+            if c.left > 1 {
+                a.countdown = .Some(Countdown { left: c.left - 1, id })
+                cmds.after(std.time.millis(1_000), .CountedDown(id))
+            } else {
+                a.countdown = .None
+                a.start(core)
+            }
+        }
+        .EngineChanged => a.engine_changed(core)
+        .OpenSettings => a.settings_open = true
+        .CloseSettings => { a.end_recording(); a.settings_open = false }
+        .Record(kind) => {
+            let again = a.recording is .Some(r) && r.kind == kind
+            a.end_recording()
+            if !again && !a.locked() {
+                a.set_shortcut_error(kind, .None)
+                a.recording = .Some(Recording { kind })
+                cmds.focus(recorder_id())
+            }
+        }
+        .Recorded { key, mods } => a.record(key, mods)
+    }
+    let recording = a.recording is .Some(_)
+    core.with { mut c => c.recording = recording }
+}

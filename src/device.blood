@@ -1,0 +1,107 @@
+/// The computer's input system: global shortcuts, the pointer, and the engine's sleep.
+/// Tests provide their own layer, so the test suite never clicks the desktop.
+namespace clickity
+
+pub shareable service Device {
+    /// Sleeps until `wake`, a shortcut, or `timeout_ns`. `.None` waits without a limit.
+    fn wait(timeout_ns: Option<u64>);
+    fn next_event() -> Option<DeviceEvent>;
+    fn now_ns() -> u64;
+    fn click(target: Target, button: ClickButton) fails { DeviceError };
+    fn pointer() -> (i32, i32) fails { DeviceError };
+    /// Moves one global shortcut to `chord`. The previous one stays in place on failure.
+    fn bind(kind: ShortcutKind, chord: Chord) fails { DeviceError };
+    /// Interrupts `wait` from another task.
+    fn wake();
+    /// Tells the window there is something new to show.
+    fn notify_ui();
+}
+
+@derive(Copy, Eq, Show)
+pub enum DeviceEvent {
+    Pressed(ShortcutKind)
+    /// The display server refused a click that had already been sent.
+    ClickRefused
+}
+
+@derive(Eq, Show)
+pub struct DeviceError { pub message: str }
+
+pub shareable extern service Native {
+    fn open() -> i32 = "clickity_open";
+    /// Fills `spec` with what `Runner.font` needs to load a face, and returns its length.
+    fn font(index: u32, mut spec: [u8]) -> i32 = "clickity_font";
+    /// Names the window that `notify_ui` wakes, and the event that wakes it.
+    fn set_window(handle: u64, wake_kind: u32) = "clickity_set_window";
+    /// Whether `notify_ui` was called since the last time this was asked.
+    fn ui_changed() -> bool = "clickity_ui_changed";
+    fn wake() = "clickity_wake";
+    fn notify_ui() = "clickity_notify_ui";
+    fn wait(timeout_ns: i64) = "clickity_wait";
+    fn next_event(mut slot: u32) -> i32 = "clickity_next_event";
+    fn bind(slot: u32, keysym: u32, mods: u32) -> i32 = "clickity_bind";
+    fn move_to(x: i32, y: i32) -> i32 = "clickity_move_to";
+    fn click(button: u32) -> i32 = "clickity_click";
+    fn pointer(mut x: i32, mut y: i32) -> i32 = "clickity_pointer";
+}
+
+// Result codes and event kinds from native/clickity.h.
+const OK: i32 = 0
+const NO_INPUT: i32 = 1
+const TAKEN: i32 = 2
+const NO_KEY: i32 = 3
+const NOT_ALLOWED: i32 = 5
+const NOT_LISTED: i32 = 6
+const EVENT_NONE: i32 = 0
+const EVENT_INPUT_ERROR: i32 = 2
+
+/// Fails with the reason behind `code`, or with `otherwise` when it has no more to say.
+priv fn check_input(code: i32, otherwise: str) fails { DeviceError } {
+    if code == OK { return }
+    fail DeviceError { message: match code {
+        NO_INPUT => "Could not connect to the system input service."
+        NOT_ALLOWED => "Allow Clickity under Privacy & Security > Accessibility, then reopen Clickity."
+        NOT_LISTED => "Press + in the settings page that opened, choose Clickity, then reopen Clickity."
+        _ => otherwise.clone()
+    } }
+}
+
+pub layer Device.Live: Device needs { Native } {
+    fn wait(timeout_ns: Option<u64>) {
+        let ns: i64 = match timeout_ns {
+            .Some(ns) => std.num.min<u64>(ns, std.i64.MAX.to_u64()).to_i64()
+            .None => -1
+        }
+        Native.wait(ns)
+    }
+    fn next_event() -> Option<DeviceEvent> {
+        let slot: u32 = 0
+        let kind = Native.next_event(mut slot)
+        if kind == EVENT_NONE { return .None }
+        if kind == EVENT_INPUT_ERROR { return .Some(.ClickRefused) }
+        .Some(.Pressed(if slot == 0 { .Run } else { .Capture }))
+    }
+    fn now_ns() -> u64 { std.perf.now_ns() }
+    fn click(target: Target, button: ClickButton) fails { DeviceError } {
+        if target is .Fixed { x, y } { check_input(Native.move_to(x, y), "Could not move the pointer.")? }
+        check_input(Native.click(button.code()), "Could not send a mouse click.")?
+    }
+    fn pointer() -> (i32, i32) fails { DeviceError } {
+        let x: i32 = 0
+        let y: i32 = 0
+        check_input(Native.pointer(mut x, mut y), "Could not read the pointer position.")?
+        (x, y)
+    }
+    fn bind(kind: ShortcutKind, chord: Chord) fails { DeviceError } {
+        let code = Native.bind(kind.slot(), chord.keysym, chord.mod_bits())
+        if code == OK { return }
+        if code == NO_INPUT { fail DeviceError { message: if std.os.target() is .Linux {
+            "Global shortcuts are unavailable without an X11 display."
+        } else { "Global shortcuts are unavailable." } } }
+        if code == TAKEN { fail DeviceError { message: "Another app already uses that shortcut." } }
+        if code == NO_KEY { fail DeviceError { message: "That key is not on this keyboard." } }
+        fail DeviceError { message: "That shortcut could not be registered." }
+    }
+    fn wake() { Native.wake() }
+    fn notify_ui() { Native.notify_ui() }
+}

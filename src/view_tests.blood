@@ -1,0 +1,49 @@
+namespace clickity
+
+/// Lays `a` out in a headless window and returns where `id` landed.
+priv fn placed(a: App, id: ui.Id, width: f32 = WINDOW_WIDTH) -> Option<ui.Rect> {
+    let scene = ui.Scene.open<Msg>(256, width, WINDOW_HEIGHT)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(a, mut shell, ui.OutlineText {}, draw)
+    scene.rect_of(id)
+}
+
+test "the settings dialog is laid out only while open" {
+    assert placed(App {}, recorder_id()) is .None
+    let .Some(panel) = placed(App { settings_open: true }, recorder_id()) else { assert false; return }
+    assert panel.w == 430.0
+    assert panel.y > 0.0 && panel.y + panel.h < WINDOW_HEIGHT
+}
+
+test "the page grows with the fields and messages it shows" {
+    let .Some(plain) = placed(App {}, page_id()) else { assert false; return }
+    let .Some(fixed) = placed(App { form: Draft { position_mode: .Fixed } }, page_id()) else { assert false; return }
+    let .Some(wrong) = placed(App { form: Draft { hours: "" }, show_problems: true }, page_id()) else { assert false; return }
+    assert fixed.h == plain.h + 42.0
+    assert wrong.h > plain.h
+}
+
+test "the page fits the smallest window" {
+    let .Some(page) = placed(App {}, page_id(), 520.0) else { assert false; return }
+    assert page.w == 520.0
+}
+
+test "the dock tells what is happening" {
+    assert App {}.status() == ("Ready when you are", .None)
+    assert App { countdown: .Some(Countdown { left: 3, id: 1 }) }.status().0 == "Starting in 3…"
+    assert App { snapshot: Snapshot { phase: .Running, completed: 4, target: .Some(10) } }.status().0 == "4 of 10 clicks"
+    assert App { snapshot: Snapshot { phase: .Running, completed: 1, target: .None } }.status().0 == "1 click"
+    assert App { snapshot: Snapshot { phase: .Error, message: .Some("no input") } }.status() == ("Clickity stopped", .Some("no input"))
+}
+
+test "the settings button is a square at the right end of the dock" {
+    let row = page_id().child("shell").child("dock")
+    for width in [WINDOW_WIDTH, 520.0] {
+        let .Some(run) = placed(App {}, row.child("run"), width) else { assert false; return }
+        let .Some(gear) = placed(App {}, row.child("settings"), width) else { assert false; return }
+        assert gear.w == 56.0 && gear.h == run.h
+        assert gear.x == run.x + run.w + 8.0
+        assert gear.x + gear.w == width - 18.0
+    }
+}

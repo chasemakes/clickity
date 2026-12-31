@@ -1,0 +1,182 @@
+/// The two global shortcuts: accelerators such as "CmdOrCtrl+Shift+K", their keycap labels,
+/// and what a keystroke means while one is being recorded.
+namespace clickity
+
+@derive(Copy, Eq, Show)
+pub enum ShortcutKind { Run, Capture }
+
+pub fn ShortcutKind.slot(k: ShortcutKind) -> u32 {
+    match k { .Run => 0, .Capture => 1 }
+}
+
+pub fn ShortcutKind.other(k: ShortcutKind) -> ShortcutKind {
+    match k { .Run => .Capture, .Capture => .Run }
+}
+
+pub fn ShortcutKind.default_accelerator(k: ShortcutKind) -> str {
+    match k { .Run => DEFAULT_RUN_SHORTCUT, .Capture => DEFAULT_CAPTURE_SHORTCUT }
+}
+
+const ON_MAC: bool = std.os.target() == .MacOs
+
+/// A key with its modifiers, ready to register. The key goes by its X11 name on every system.
+@derive(Copy, Eq, Show)
+pub struct Chord {
+    pub keysym: u32
+    pub ctrl: bool = false
+    pub alt: bool = false
+    pub shift: bool = false
+    /// Command on a Mac, the Windows key elsewhere.
+    pub logo: bool = false
+}
+
+/// The modifiers as native/clickity.h numbers them.
+pub fn Chord.mod_bits(c: Chord) -> u32 {
+    let mods: u32 = 0
+    if c.shift { mods |= 1 }
+    if c.ctrl { mods |= 4 }
+    if c.alt { mods |= 8 }
+    if c.logo { mods |= 64 }
+    mods
+}
+
+/// Reads an accelerator, ignoring case. `.None` when a part is unknown or no key is named.
+pub fn Chord.parse(text: str) -> Option<Chord> {
+    let chord = Chord { keysym: 0 }
+    let parts = text.split("+")
+    for i in 0..parts.len() {
+        let part = std.text.ascii_lower_str(parts[i].trim())
+        if i + 1 == parts.len() {
+            let .Some(keysym) = parse_key(part) else { return .None }
+            chord.keysym = keysym
+            return .Some(chord)
+        }
+        match part {
+            "cmdorctrl" | "cmdorcontrol" | "commandorctrl" | "commandorcontrol" => {
+                if ON_MAC { chord.logo = true } else { chord.ctrl = true }
+            }
+            "ctrl" | "control" => chord.ctrl = true
+            "alt" | "option" => chord.alt = true
+            "shift" => chord.shift = true
+            "super" | "cmd" | "command" => chord.logo = true
+            _ => return .None
+        }
+    }
+    .None
+}
+
+priv fn parse_key(name: str) -> Option<u32> {
+    let single = if name.starts_with("key") && name.len() == 4 { name[3..4] }
+        else if name.starts_with("digit") && name.len() == 6 { name[5..6] }
+        else { name }
+    if single.len() == 1 {
+        let c = single.byte(0)
+        if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') { return .Some(c.to_u32()) }
+    }
+    if name.starts_with("f") {
+        if parse_field(name[1..name.len()]) is .Some(n) && n >= 1 && n <= 24 { return .Some(0xffbd + n.to_u32()) }
+    }
+    match name {
+        "space" => .Some(0x20)
+        "tab" => .Some(0xff09)
+        "enter" => .Some(0xff0d)
+        "home" => .Some(0xff50)
+        "arrowleft" | "left" => .Some(0xff51)
+        "arrowup" | "up" => .Some(0xff52)
+        "arrowright" | "right" => .Some(0xff53)
+        "arrowdown" | "down" => .Some(0xff54)
+        "pageup" => .Some(0xff55)
+        "pagedown" => .Some(0xff56)
+        "end" => .Some(0xff57)
+        "insert" => .Some(0xff63)
+        _ => .None
+    }
+}
+
+/// Two accelerators collide when they name the same key combination.
+pub fn shortcuts_conflict(left: str, right: str) -> bool {
+    match (Chord.parse(left), Chord.parse(right)) {
+        (.Some(a), .Some(b)) => a == b
+        _ => std.text.eq_ignore_ascii_case(left, right)
+    }
+}
+
+/// The keycap text for an accelerator, with the modifier names of this system.
+pub fn display_label(accelerator: str) -> str {
+    let parts: Vec<str> = []
+    for part in accelerator.split("+") {
+        parts.push(match part {
+            "CmdOrCtrl" => if ON_MAC { "⌘" } else { "Ctrl" }
+            "Control" => if ON_MAC { "⌃" } else { "Ctrl" }
+            "Alt" if ON_MAC => "⌥"
+            "Shift" if ON_MAC => "⇧"
+            "Command" | "Super" => if ON_MAC { "⌘" } else if std.os.target() is .Windows { "Win" } else { "Super" }
+            other => other.clone()
+        })
+    }
+    std.text.join(parts, if ON_MAC { "" } else { " + " })
+}
+
+/// Checks `accelerator` against the other shortcut and registers it.
+pub fn bind_shortcut(kind: ShortcutKind, accelerator: str, other: str) needs { Device } fails { DeviceError } {
+    if shortcuts_conflict(accelerator, other) {
+        let label = display_label(other)
+        fail DeviceError { message: match kind {
+            .Run => "$label is already used for position capture."
+            .Capture => "$label is already used to start and stop clicking."
+        } }
+    }
+    let .Some(chord) = Chord.parse(accelerator) else {
+        fail DeviceError { message: "That shortcut could not be registered." }
+    }
+    Device.bind(kind, chord)?
+}
+
+/// What a keystroke means while a shortcut is being recorded.
+@derive(Eq, Show)
+pub enum Recorded {
+    Accelerator(str)
+    /// Plain keys would fire while typing anywhere, so only function keys may stand alone.
+    NeedsModifier
+    Cancel
+    Ignored
+}
+
+pub fn record_key(key: ui.KeyIn, mods: ui.Mods) -> Recorded {
+    if key is .Escape { return .Cancel }
+    let .Some(token) = key_token(key) else { return .Ignored }
+    let parts: Vec<str> = []
+    // `ctrl` is the system's other command key: Control on a Mac, the Windows key elsewhere.
+    if mods.cmd { parts.push("CmdOrCtrl") }
+    if mods.ctrl { parts.push(if ON_MAC { "Control" } else { "Super" }) }
+    if mods.opt { parts.push("Alt") }
+    if mods.shift { parts.push("Shift") }
+    if parts.is_empty() && !(key is .F { .. }) { return .NeedsModifier }
+    parts.push(token)
+    .Accelerator(std.text.join(parts, "+"))
+}
+
+priv fn key_token(key: ui.KeyIn) -> Option<str> {
+    match key {
+        .F { n } => if n >= 1 && n <= 24 { .Some("F$n") } else { .None }
+        .Char { ch } => {
+            let upper = if ch >= 'a' && ch <= 'z' { ch - 32 } else { ch }
+            if (upper >= 'A' && upper <= 'Z') || (upper >= '0' && upper <= '9') {
+                .Some(std.text.from_utf8([upper.to_u8()]) ?? "")
+            } else { .None }
+        }
+        .Space => .Some("Space")
+        .Enter => .Some("Enter")
+        .Tab => .Some("Tab")
+        .Up => .Some("ArrowUp")
+        .Down => .Some("ArrowDown")
+        .Left => .Some("ArrowLeft")
+        .Right => .Some("ArrowRight")
+        .Home => .Some("Home")
+        .End => .Some("End")
+        .PageUp => .Some("PageUp")
+        .PageDown => .Some("PageDown")
+        .Insert => .Some("Insert")
+        _ => .None
+    }
+}

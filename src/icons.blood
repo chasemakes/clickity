@@ -1,0 +1,56 @@
+/// Clickity's icons, drawn as vector strokes. The outlines come from assets/icons.
+namespace clickity.icons
+
+@derive(Copy)
+pub enum Icon { ChevronDown, ChevronUp, Close, Gear, Infinity, Mouse(clickity.ClickButton), Play, Stop }
+
+priv fn outline(mut c: ui.canvas.Ctx, curves: [[f32; 6]], box: f32, width: f32, ink: ui.Color) {
+    let k = c.bounds.w / box
+    let pen = ui.canvas.StrokeStyle { width: width * k, ink, caps: ui.CAP_ROUND }
+    for s in curves {
+        c.quad_bezier(point(s[0], s[1], k), point(s[2], s[3], k), point(s[4], s[5], k), pen)
+    }
+}
+
+priv fn point(x: f32, y: f32, k: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x * k, y * k) }
+
+/// A filled convex shape in a 24 unit box, as a fan of triangles. The edges they share are marked
+/// sharp, since smoothing them would show as lines. A thin outline smooths the outer edges.
+priv fn solid(mut c: ui.canvas.Ctx, corners: [(f32, f32)], ink: ui.Color, soften: bool) {
+    let k = c.bounds.w / 24.0
+    for i in 2..corners.len() {
+        let shared: u32 = 0
+        if i > 2 { shared |= ui.engine.TRI_SHARP_AB }
+        if i + 1 < corners.len() { shared |= ui.engine.TRI_SHARP_CA }
+        c.tri_solid(corner(corners, 0, k), corner(corners, i - 1, k), corner(corners, i, k), ink, shared)
+    }
+    if !soften { return }
+    let edge = ui.canvas.StrokeStyle { width: 1.0, ink, caps: ui.CAP_ROUND }
+    for i in 0..corners.len() { c.line(corner(corners, i, k), corner(corners, (i + 1) % corners.len(), k), edge) }
+}
+
+priv fn corner(corners: [(f32, f32)], i: u64, k: f32) -> ui.canvas.Pt { point(corners[i].0, corners[i].1, k) }
+
+pub fn draw<Msg>(mut v: ui.View<Msg>, key: str, icon: Icon, size: f32, ink: ui.Color) {
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut c =>
+        match icon {
+            .ChevronDown => outline(mut c, CHEVRON_DOWN, 16.0, 1.7, ink)
+            .ChevronUp => outline(mut c, CHEVRON_UP, 16.0, 1.7, ink)
+            .Close => outline(mut c, CLOSE, 12.0, 1.35, ink)
+            .Gear => outline(mut c, GEAR, 24.0, 1.5, ink)
+            .Infinity => outline(mut c, INFINITY, 24.0, 1.55, ink)
+            .Mouse(button) => {
+                let fill = ink.with_alpha(ink.a * 0.28)
+                match button {
+                    .Left => solid(mut c, [(12.0, 10.0), (6.0, 10.0), (6.0, 9.0), (6.46, 6.7), (7.76, 4.76), (9.7, 3.46), (12.0, 3.0)], fill, false)
+                    .Middle => solid(mut c, [(10.5, 3.6), (13.5, 3.6), (13.5, 10.0), (10.5, 10.0)], fill, false)
+                    .Right => solid(mut c, [(12.0, 10.0), (12.0, 3.0), (14.3, 3.46), (16.24, 4.76), (17.54, 6.7), (18.0, 9.0), (18.0, 10.0)], fill, false)
+                }
+                outline(mut c, MOUSE, 24.0, 1.55, ink)
+            }
+            .Play => solid(mut c, [(8.0, 5.0), (19.0, 12.0), (8.0, 19.0)], ink, true)
+            .Stop => solid(mut c, [(7.0, 7.0), (17.0, 7.0), (17.0, 17.0), (7.0, 17.0)], ink, true)
+        }
+    }
+    v.decorative()
+}
