@@ -31,7 +31,7 @@ static OSStatus on_shortcut(EventHandlerCallRef next, EventRef event, void *data
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof key, NULL, &key) != noErr ||
         key.signature != SIGNATURE)
         return eventNotHandledErr;
-    count_press(key.id);
+    add_press(key.id);
     return noErr;
 }
 

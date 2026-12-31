@@ -22,23 +22,26 @@ void clickity_notify_ui(void) {
 
 bool clickity_ui_changed(void) { return atomic_exchange(&ui_changed, false); }
 
-static _Atomic uint32_t presses[SLOTS];
+// Presses in the order they came: capturing a point and then starting is not the same the other way
+// round. One thread adds them and the engine's takes them.
+enum { WAITING_MAX = 64 };
+static uint32_t waiting[WAITING_MAX];
+static _Atomic uint32_t added, taken;
 
-void count_press(uint32_t slot) {
-    if (slot >= SLOTS) return;
-    atomic_fetch_add(&presses[slot], 1);
+void add_press(uint32_t slot) {
+    uint32_t end = atomic_load(&added);
+    if (slot >= SLOTS || end - atomic_load(&taken) == WAITING_MAX) return;
+    waiting[end % WAITING_MAX] = slot;
+    atomic_store(&added, end + 1);
     clickity_wake();
 }
 
-// Only the engine's thread takes presses, so a count it has seen cannot drop below one.
 bool take_press(uint32_t *slot) {
-    for (uint32_t i = 0; i < SLOTS; i++) {
-        if (!atomic_load(&presses[i])) continue;
-        atomic_fetch_sub(&presses[i], 1);
-        *slot = i;
-        return true;
-    }
-    return false;
+    uint32_t next = atomic_load(&taken);
+    if (next == atomic_load(&added)) return false;
+    *slot = waiting[next % WAITING_MAX];
+    atomic_store(&taken, next + 1);
+    return true;
 }
 
 static const uint8_t manrope_400[] = {

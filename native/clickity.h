@@ -36,5 +36,5 @@ typedef struct {
 const Font *embedded_font(uint32_t index);
 
 // Shortcut presses, for systems that report them on a thread other than the engine's.
-void count_press(uint32_t slot);
+void add_press(uint32_t slot);
 bool take_press(uint32_t *slot);

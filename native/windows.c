@@ -32,7 +32,7 @@ static LRESULT bind_key(HWND window, uint32_t slot, UINT key, UINT mods) {
 
 static LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_HOTKEY) {
-        count_press((uint32_t)(wparam - 1) % SLOTS);
+        add_press((uint32_t)(wparam - 1) % SLOTS);
         return 0;
     }
     if (message == BIND) return bind_key(window, (uint32_t)wparam, LOWORD(lparam), HIWORD(lparam));
