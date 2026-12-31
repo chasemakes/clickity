@@ -1,0 +1,184 @@
+namespace clickity
+
+struct Desk {
+    now_ns: u64 = 0
+    events: Vec<DeviceEvent> = []
+    clicks: Vec<(Target, ClickButton)> = []
+    bound: Vec<(ShortcutKind, Chord)> = []
+    taken: Vec<Chord> = []
+    broken: bool = false
+    wakes: u64 = 0
+}
+
+/// A fake computer: time moves only when the engine sleeps or a test moves it.
+pub shareable service DeskControl { fn with(f: fn(mut Desk)); fn see() -> Desk; }
+
+pub layer FakeDesk: Device, DeskControl {
+    let desk: std.sync.Shared<Mutex<Desk>> = std.sync.Shared.new_mutex(Desk {})
+    fn with(f: fn(mut Desk)) { desk.with_mutex { mut d => f(mut d) } }
+    fn see() -> Desk { desk.with_mutex { mut d => d.clone() } }
+    fn wait(timeout_ns: Option<u64>) { desk.with_mutex { mut d => d.now_ns += timeout_ns ?? 0 } }
+    fn next_event() -> Option<DeviceEvent> {
+        desk.with_mutex { mut d => if d.events.is_empty() { Option<DeviceEvent>.None } else { .Some(d.events.remove(0) ?? .ClickRefused) } }
+    }
+    fn now_ns() -> u64 { desk.with_mutex { mut d => d.now_ns } }
+    fn click(target: Target, button: ClickButton) fails { DeviceError } {
+        let ok = desk.with_mutex { mut d =>
+            if !d.broken { d.clicks.push((target, button)) }
+            !d.broken
+        }
+        if !ok { fail DeviceError { message: "no input" } }
+    }
+    fn pointer() -> (i32, i32) fails { DeviceError } { (40, 80) }
+    fn bind(kind: ShortcutKind, chord: Chord) fails { DeviceError } {
+        let ok = desk.with_mutex { mut d =>
+            if d.taken.contains(chord) { false } else { d.bound.push((kind, chord)); true }
+        }
+        if !ok { fail DeviceError { message: "taken" } }
+    }
+    fn wake() { desk.with_mutex { mut d => d.wakes += 1 } }
+    fn notify_ui() {}
+}
+
+priv const MS: u64 = 1_000_000
+
+/// Runs the engine's loop body until it goes idle or `turns` run out.
+priv fn drive(mut core: Core, turns: u64) needs { Device } {
+    for _ in 0..turns {
+        let _ = core.turn()
+        match core.sleep_ns(Device.now_ns()) {
+            .Some(ns) => Device.wait(.Some(ns))
+            .None => return
+        }
+    }
+}
+
+test "a counted run clicks exactly that often, one interval apart" {
+    provide { FakeDesk } {
+        let core = Core { config: ClickConfig { interval_ms: 20, clicks: .Some(3), button: .Right } }
+        core.start(Device.now_ns())
+        drive(mut core, 50)
+        let desk = DeskControl.see()
+        assert desk.clicks.len() == 3
+        assert desk.clicks[0] == (Target.Current, ClickButton.Right)
+        assert desk.now_ns == 60 * MS
+        assert core.snapshot.phase == .Idle
+        assert core.snapshot.message == .Some("Completed 3 clicks")
+    }
+}
+
+test "a fixed run clicks at its coordinates" {
+    provide { FakeDesk } {
+        let core = Core { config: ClickConfig { interval_ms: 1, clicks: .Some(1), target: .Fixed { x: -120, y: 450 } } }
+        core.start(0)
+        drive(mut core, 5)
+        assert DeskControl.see().clicks == [(Target.Fixed { x: -120, y: 450 }, ClickButton.Left)]
+    }
+}
+
+test "late clicks do not shift the cadence" {
+    let core = Core { config: ClickConfig { interval_ms: 10, clicks: .None } }
+    core.start(0)
+    core.clicked(10 * MS + 400_000)
+    assert core.due_ns == .Some(20 * MS)
+    core.clicked(23 * MS)
+    assert core.due_ns == .Some(30 * MS)
+}
+
+test "falling a whole interval behind skips the missed clicks" {
+    let core = Core { config: ClickConfig { interval_ms: 10, clicks: .None } }
+    core.start(0)
+    core.clicked(95 * MS)
+    assert core.due_ns == .Some(105 * MS)
+}
+
+test "nothing is clicked before the first interval or after a stop" {
+    provide { FakeDesk } {
+        let core = Core { config: ClickConfig { interval_ms: 10, clicks: .None } }
+        core.start(Device.now_ns())
+        let _ = core.turn()
+        assert DeskControl.see().clicks.is_empty()
+        core.stop()
+        Device.wait(.Some(50 * MS))
+        let _ = core.turn()
+        assert DeskControl.see().clicks.is_empty()
+        assert core.snapshot.message == .Some("Clicking stopped")
+        assert core.sleep_ns(Device.now_ns()) is .None
+    }
+}
+
+test "the run shortcut toggles and beats a click that is due" {
+    provide { FakeDesk } {
+        let core = Core { config: ClickConfig { interval_ms: 10, clicks: .None } }
+        DeskControl.with { mut d => d.events.push(.Pressed(.Run)) }
+        let _ = core.turn()
+        assert core.running()
+        Device.wait(.Some(10 * MS))
+        DeskControl.with { mut d => d.events.push(.Pressed(.Run)) }
+        assert core.turn()
+        assert !core.running()
+        assert DeskControl.see().clicks.is_empty()
+    }
+}
+
+test "capture reads the pointer, except during a run" {
+    provide { FakeDesk } {
+        let core = Core {}
+        DeskControl.with { mut d => d.events.push(.Pressed(.Capture)) }
+        let _ = core.turn()
+        assert core.captured == .Some(.At { x: 40, y: 80 })
+        core.captured = .None
+        core.start(Device.now_ns())
+        DeskControl.with { mut d => d.events.push(.Pressed(.Capture)) }
+        let _ = core.turn()
+        assert core.captured is .None
+    }
+}
+
+test "a run started right after a capture clicks at the captured point" {
+    provide { FakeDesk } {
+        let core = Core { config: ClickConfig { interval_ms: 1, clicks: .Some(1), target: .Fixed { x: 1, y: 2 } } }
+        DeskControl.with { mut d =>
+            d.events.push(.Pressed(.Capture))
+            d.events.push(.Pressed(.Run))
+        }
+        drive(mut core, 5)
+        assert DeskControl.see().clicks == [(Target.Fixed { x: 40, y: 80 }, ClickButton.Left)]
+        assert core.captured == .Some(.At { x: 40, y: 80 })
+    }
+}
+
+test "input errors end the run with their message" {
+    provide { FakeDesk } {
+        let core = Core { config: ClickConfig { interval_ms: 1 } }
+        DeskControl.with { mut d => d.broken = true }
+        core.start(Device.now_ns())
+        drive(mut core, 5)
+        assert core.snapshot.phase == .Error
+        assert core.snapshot.message == .Some("no input")
+        core.start(Device.now_ns())
+        DeskControl.with { mut d => d.events.push(.ClickRefused) }
+        let _ = core.turn()
+        assert core.snapshot.phase == .Error
+    }
+}
+
+test "the configuration is locked during a run" {
+    let core = Core {}
+    core.start(0)
+    core.configure(ClickConfig { interval_ms: 5 })
+    assert core.config == ClickConfig {}
+}
+
+test "shortcuts only report themselves while one is being recorded" {
+    provide { FakeDesk } {
+        let core = Core { recording: true }
+        DeskControl.with { mut d =>
+            d.events.push(.Pressed(.Run))
+            d.events.push(.Pressed(.Capture))
+        }
+        assert core.turn()
+        assert core.pressed == .Some(.Capture)
+        assert !core.running() && core.captured is .None
+    }
+}

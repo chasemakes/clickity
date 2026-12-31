@@ -1,0 +1,43 @@
+/// The Timing Console palette from DESIGN.md and the embedded font faces.
+namespace clickity.theme
+
+pub const CARBON: u32 = 0x101214
+pub const GRAPHITE: u32 = 0x17191c
+pub const GRAPHITE_RAISED: u32 = 0x212429
+pub const GRAPHITE_ACTIVE: u32 = 0x2a2e34
+pub const BORDER: u32 = 0x3b3f45
+pub const BORDER_SOFT: u32 = 0x2d3035
+pub const BORDER_HOVER: u32 = 0x565b62
+/// The dark seam between segments of a segmented control.
+pub const SEGMENT_DIVIDER: u32 = 0x0f1113
+pub const WARM_WHITE: u32 = 0xf5f5f1
+pub const MUTED_STEEL: u32 = 0x969aa1
+pub const BRIGHT_STEEL: u32 = 0xc4c7cd
+pub const SIGNAL: u32 = 0xb9e643
+pub const SIGNAL_INK: u32 = 0x11130e
+pub const DANGER: u32 = 0xff827d
+
+pub fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+/// `rgb` at `alpha` over an opaque `under`, blended the way DESIGN.md's colours were chosen.
+pub fn blend(rgb: u32, alpha: f32, under: u32) -> ui.Color { ink(under).mix_srgb(ink(rgb), alpha) }
+
+/// The opacity of a locked control. Layers blend in linear light, where this looks like the
+/// design's 45%.
+pub const LOCKED: f32 = 0.22
+
+/// Font faces, in the order native/shared.c embeds them. Manrope carries the interface
+/// language, Roboto Condensed the values and shortcuts.
+@derive(Copy)
+pub enum Face { Manrope400, Manrope620, Manrope650, Manrope700, Manrope740, Manrope760, Manrope780, Manrope800, Roboto620, Roboto650 }
+
+pub const FACE_COUNT: u32 = 10
+
+pub fn Face.slot(f: Face) -> u8 {
+    ui.FACE_USER + match f {
+        .Manrope400 => 0, .Manrope620 => 1, .Manrope650 => 2, .Manrope700 => 3, .Manrope740 => 4
+        .Manrope760 => 5, .Manrope780 => 6, .Manrope800 => 7, .Roboto620 => 8, .Roboto650 => 9
+    }
+}
+
+pub fn Face.at(f: Face, size: f32) -> ui.Font { ui.Font.sized(size, f.slot()) }
+pub fn Face.centered(f: Face, size: f32) -> ui.Font { ui.Font.aligned(size, f.slot(), .Center) }

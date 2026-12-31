@@ -1,0 +1,40 @@
+namespace clickity
+
+test "function keys stand alone" {
+    assert record_key(.F { n: 8 }, ui.Mods {}) == .Accelerator("F8")
+}
+
+test "other keys need a modifier" {
+    assert record_key(.Char { ch: 'k' }, ui.Mods {}) == .NeedsModifier
+    assert record_key(.Char { ch: 'k' }, ui.Mods { cmd: true, shift: true }) == .Accelerator("CmdOrCtrl+Shift+K")
+    assert record_key(.Space, ui.Mods { opt: true }) == .Accelerator("Alt+Space")
+    assert record_key(.Char { ch: 'k' }, ui.Mods { ctrl: true }) == .Accelerator(if ON_MAC { "Control+K" } else { "Super+K" })
+}
+
+test "escape cancels and unusable keys are ignored" {
+    assert record_key(.Escape, ui.Mods {}) == .Cancel
+    assert record_key(.Backspace, ui.Mods { cmd: true }) == .Ignored
+    assert record_key(.Char { ch: ';' }, ui.Mods { cmd: true }) == .Ignored
+}
+
+test "recorded accelerators parse back to their keys" {
+    assert Chord.parse("F6") == .Some(Chord { keysym: 0xffc3 })
+    assert Chord.parse("CmdOrCtrl+Shift+K") == .Some(Chord { keysym: 'k', ctrl: !ON_MAC, logo: ON_MAC, shift: true })
+    assert Chord.parse("Alt+ArrowUp") == .Some(Chord { keysym: 0xff52, alt: true })
+    assert Chord.parse("CmdOrCtrl+7") == .Some(Chord { keysym: '7', ctrl: !ON_MAC, logo: ON_MAC })
+    assert Chord.parse("Control+K") == .Some(Chord { keysym: 'k', ctrl: true })
+    assert Chord.parse("Super+K") == .Some(Chord { keysym: 'k', logo: true })
+    assert Chord.parse("Shift+PageDown") == .Some(Chord { keysym: 0xff56, shift: true })
+    for bad in ["", "CmdOrCtrl", "Hyper+K", "F25", "CmdOrCtrl+"] { assert Chord.parse(bad) is .None }
+}
+
+test "conflicts compare key combinations" {
+    assert shortcuts_conflict("f6", "F6")
+    assert shortcuts_conflict("Shift+CmdOrCtrl+K", "CmdOrCtrl+Shift+K")
+    assert !shortcuts_conflict("F6", "F7")
+}
+
+test "labels spell out modifiers" {
+    assert display_label("CmdOrCtrl+Shift+K") == (if ON_MAC { "⌘⇧K" } else { "Ctrl + Shift + K" })
+    assert display_label("F6") == "F6"
+}

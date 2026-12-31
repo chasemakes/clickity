@@ -6,7 +6,7 @@
 
 desktop
 
-Clickity is delivered as a cross-platform desktop application written in Rust. Its interface is rendered natively with GPUI and GPUI Kit, in the same process that handles timing, global shortcuts, cursor access, and native mouse input.
+Clickity is delivered as a desktop application for Linux, macOS and Windows, written in Blood. Its interface is rendered natively on the GPU with Blood's `ui` library, in the same process that handles timing, global shortcuts, cursor access, and native mouse input.
 
 ## Users
 
@@ -37,11 +37,8 @@ Clickity is a modern, cross-platform replacement for OP Auto Clicker. Unlike too
 - Supports live-cursor and fixed-coordinate targeting. The approved capture interaction minimizes Clickity, lets the user position the pointer without a countdown, and records the coordinates when they press the dedicated `F7` shortcut.
 - Persists the most recent preferences locally but always launches in an idle state.
 - Provides responsive cancellation even during long intervals.
-- Targets Windows, macOS, and Linux, including Linux Wayland sessions.
-- Renders its interface on the GPU with GPUI rather than through a webview or bundled browser runtime.
-- A normally launched Windows build cannot send clicks into applications running as administrator.
-- macOS requires Accessibility permission to synthesize mouse input.
-- Release builds are produced separately for each target operating system; production Windows and macOS releases require their respective signing workflows.
+- Runs on Windows, on macOS with Apple silicon, and on Linux in X11 and Wayland sessions.
+- Renders its interface on the GPU with Blood's `ui` library rather than through a webview or bundled browser runtime.
 - Packaged downloads are not currently available.
 
 ## Brand Commitments
@@ -56,11 +53,11 @@ Clickity is a modern, cross-platform replacement for OP Auto Clicker. Unlike too
 ## Evidence on Hand
 
 - `README.md` documents the current product proposition, feature set, operating instructions, platform notes, development workflow, and safety guidance.
-- `src/app.rs`, `src/ui.rs`, and `src/settings.rs` contain the working interface, validation, persistence, runtime feedback, and user-facing terminology.
-- `src/engine.rs`, `src/model.rs`, and `src/shortcuts.rs` implement native input, timing, cancellation, cursor capture, and global shortcuts.
-- `src/app.rs` records the desktop window configuration; `Cargo.toml` records the packaging configuration.
+- `src/view.blood`, `src/app.blood`, and `src/settings.blood` contain the working interface, validation, persistence, runtime feedback, and user-facing terminology.
+- `src/engine.blood`, `src/device.blood`, `src/shortcuts.blood`, and `native/linux.c` implement timing, cancellation, native input, cursor capture, and global shortcuts.
+- `src/main.blood` records the desktop window configuration; `package.blood` records the build configuration.
 - Fixed-position capture is implemented as an explicit `F7` confirmation flow, independent of the configurable start/stop shortcut.
-- Linux input builds enable both Wayland and X11 backends. Exact permission prompts and available input capabilities remain compositor-controlled and are reported honestly in the interface and README.
+- Linux input uses the wlroots virtual pointer where it exists and X11 elsewhere. Exact permission prompts and available input capabilities remain compositor-controlled and are reported honestly in the interface and README.
 - No testimonials, customer logos, usage benchmarks, packaged-download claims, or other market proof are currently present and must not be fabricated.
 
 ## Product Principles

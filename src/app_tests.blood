@@ -1,0 +1,177 @@
+namespace clickity
+
+/// Sends `msgs` to the app with a fake desk, an empty home folder and no engine task.
+priv fn play(mut a: App, core: Mutex<Core>, move msgs: Vec<Msg>) -> u64 needs { Device, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let effects: u64 = 0
+    for msg in move msgs {
+        let cmds = ui.Cmds.new<Msg>()
+        a.update(core, move msg, mut cmds)
+        effects += cmds.len()
+    }
+    effects
+}
+
+priv layer Home = { FakeDesk, std.sys.MemFs, std.sys.Stdio.Null }
+
+test "valid edits are saved and reach the engine; invalid ones do neither" {
+    provide { Home, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("APPDATA", "/home/me")])?) } {
+        let a = App.load()
+        let core = Mutex.new(Core {})
+        let _ = play(mut a, core, [.Typed { field: .Milliseconds, text: "250" }, .PickButton(.Right)])
+        assert core.with { mut c => c.config } == ClickConfig { interval_ms: 1_250, button: .Right }
+        let _ = play(mut a, core, [.Typed { field: .Milliseconds, text: "2500" }, .Typed { field: .Hours, text: "x" }])
+        assert a.form.milliseconds == "2500" && a.form.hours == "0"
+        assert core.with { mut c => c.config.interval_ms } == 1_250
+        assert Settings.load().milliseconds == 250
+        let _ = Mutex.into_inner(move core)
+    }
+}
+
+test "steppers stay in range" {
+    provide { Home, std.sys.Env.Empty } {
+        let a = App { form: Draft { minutes: "59" } }
+        let core = Mutex.new(Core {})
+        let _ = play(mut a, core, [.Step { field: .Minutes, up: true }, .Step { field: .Hours, up: false }])
+        assert a.form.minutes == "59" && a.form.hours == "0"
+        let _ = Mutex.into_inner(move core)
+    }
+}
+
+test "following the cursor counts down, and a cancelled countdown never starts" {
+    provide { Home, std.sys.Env.Empty } {
+        let a = App {}
+        let core = Mutex.new(Core {})
+        assert play(mut a, core, [.Act]) == 1
+        assert a.countdown == .Some(Countdown { left: 3, id: 1 })
+        let _ = play(mut a, core, [.Act, .CountedDown(1), .Act, .CountedDown(1)])
+        assert a.countdown == .Some(Countdown { left: 3, id: 2 })
+        assert !core.with { mut c => c.running() }
+        let _ = play(mut a, core, [.CountedDown(2), .CountedDown(2), .CountedDown(2)])
+        assert core.with { mut c => c.running() }
+        let _ = play(mut a, core, [.Act])
+        assert !core.with { mut c => c.running() }
+        let _ = Mutex.into_inner(move core)
+    }
+}
+
+test "a fixed target starts at once, locks the form, and stops at once" {
+    provide { Home, std.sys.Env.Empty } {
+        let a = App { form: Draft { position_mode: .Fixed } }
+        let core = Mutex.new(Core {})
+        let _ = play(mut a, core, [.Act, .Typed { field: .Hours, text: "9" }])
+        assert core.with { mut c => c.running() }
+        assert a.form.hours == "0" && DeskControl.see().wakes == 1
+        let _ = play(mut a, core, [.Act])
+        assert !core.with { mut c => c.running() }
+        assert DeskControl.see().wakes == 2
+        let _ = Mutex.into_inner(move core)
+    }
+}
+
+test "recording rejects the other shortcut and saves a free one" {
+    provide { Home, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("APPDATA", "/home/me")])?) } {
+        let a = App.load()
+        let core = Mutex.new(Core {})
+        let _ = play(mut a, core, [.OpenSettings, .Record(.Run), .Recorded { key: .F { n: 7 }, mods: ui.Mods {} }])
+        assert a.run_error == .Some("F7 is already used for position capture.")
+        assert a.recording is .Some(_) && core.with { mut c => c.recording }
+        let _ = play(mut a, core, [.Recorded { key: .F { n: 9 }, mods: ui.Mods {} }])
+        assert a.recording is .None && a.run_error is .None
+        assert !core.with { mut c => c.recording }
+        assert Settings.load().hotkey == "F9"
+        let _ = Mutex.into_inner(move core)
+    }
+}
+
+test "a saved shortcut that is taken falls back to the default and says why" {
+    provide { Home, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("APPDATA", "/home/me")])?) } {
+        Settings { hotkey: "F9" }.save()?
+        DeskControl.with { mut d => d.taken.push(Chord.parse("F9") ?? Chord { keysym: 0 }) }
+        let a = App.load()
+        assert a.saved.hotkey == "F6"
+        assert a.run_error == .Some("taken")
+    }
+}
+
+test "with no shortcut to be had, the saved one is kept and the dock says so" {
+    provide { Home, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("APPDATA", "/home/me")])?) } {
+        Settings { hotkey: "F9" }.save()?
+        DeskControl.with { mut d => for key in ["F6", "F9"] { d.taken.push(Chord.parse(key) ?? Chord { keysym: 0 }) } }
+        let a = App.load()
+        assert a.saved.hotkey == "F9" && Settings.load().hotkey == "F9"
+        assert a.status().1 == .Some("F9 is not available. Change it in Settings.")
+        let core = Mutex.new(Core {})
+        let _ = play(mut a, core, [.Record(.Run), .Recorded { key: .F { n: 8 }, mods: ui.Mods {} }])
+        assert a.saved.hotkey == "F8" && a.status().1 is .None
+        let _ = Mutex.into_inner(move core)
+    }
+}
+
+test "a shortcut that cannot be registered leaves the other one alone" {
+    provide { Home, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("APPDATA", "/home/me")])?) } {
+        Settings { hotkey: "F8", capture_hotkey: "F6" }.save()?
+        DeskControl.with { mut d => d.taken.push(Chord.parse("F8") ?? Chord { keysym: 0 }) }
+        let a = App.load()
+        assert a.saved.hotkey == "F8" && a.saved.capture_hotkey == "F6"
+        assert a.run_error is .Some(_) && a.capture_shortcut_error is .None
+    }
+}
+
+test "a shortcut run cancels the countdown even when it is over before the window looks" {
+    provide { Home, std.sys.Env.Empty } {
+        let a = App {}
+        let core = Mutex.new(Core {})
+        let _ = play(mut a, core, [.Act])
+        assert a.countdown is .Some(_)
+        core.with { mut c =>
+            c.start(0)
+            c.stop()
+        }
+        let _ = play(mut a, core, [.EngineChanged, .CountedDown(1), .CountedDown(1), .CountedDown(1)])
+        assert a.countdown is .None && !core.with { mut c => c.running() }
+        let _ = Mutex.into_inner(move core)
+    }
+}
+
+test "a point captured just before a run still reaches the form" {
+    provide { Home, std.sys.Env.Empty } {
+        let a = App { form: Draft { position_mode: .Fixed } }
+        let core = Mutex.new(Core {})
+        DeskControl.with { mut d =>
+            d.events.push(.Pressed(.Capture))
+            d.events.push(.Pressed(.Run))
+        }
+        assert core.with { mut c => c.turn() }
+        let _ = play(mut a, core, [.EngineChanged])
+        assert a.form.x == "40" && a.form.y == "80" && a.locked()
+        let _ = Mutex.into_inner(move core)
+    }
+}
+
+test "swapped default shortcuts restore intact" {
+    provide { Home, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("APPDATA", "/home/me")])?) } {
+        Settings { hotkey: "F7", capture_hotkey: "F6" }.save()?
+        let a = App.load()
+        assert a.saved.hotkey == "F7" && a.saved.capture_hotkey == "F6"
+        assert a.run_error is .None && a.capture_shortcut_error is .None
+    }
+}
+
+test "a live shortcut pressed while recording is recorded, not run" {
+    provide { Home, std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/me"), ("APPDATA", "/home/me")])?) } {
+        let a = App.load()
+        let core = Mutex.new(Core {})
+        let _ = play(mut a, core, [.OpenSettings, .Record(.Capture)])
+        DeskControl.with { mut d => d.events.push(.Pressed(.Run)) }
+        assert core.with { mut c => c.turn() }
+        let _ = play(mut a, core, [.EngineChanged])
+        assert a.capture_shortcut_error == .Some("F6 is already used to start and stop clicking.")
+        assert a.recording is .Some(_)
+        DeskControl.with { mut d => d.events.push(.Pressed(.Capture)) }
+        assert core.with { mut c => c.turn() }
+        let _ = play(mut a, core, [.EngineChanged])
+        assert a.recording is .None && a.capture_shortcut_error is .None
+        assert a.saved.capture_hotkey == "F7" && !core.with { mut c => c.running() }
+        let _ = Mutex.into_inner(move core)
+    }
+}

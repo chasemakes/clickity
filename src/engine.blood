@@ -1,0 +1,139 @@
+/// The click engine. `Core` is a plain state machine that decides when to click; `run_engine`
+/// drives it from its own task, so starting, clicking and stopping never wait for the window.
+namespace clickity
+
+pub struct Core {
+    pub config: ClickConfig = ClickConfig {}
+    pub snapshot: Snapshot = Snapshot {}
+    /// When the next click is due. Set only while running.
+    pub due_ns: Option<u64> = .None
+    /// The last pointer capture the window has not picked up yet.
+    pub captured: Option<Captured> = .None
+    /// A shortcut is being recorded, so pressing the current ones must not act.
+    pub recording: bool = false
+    /// The shortcut pressed instead. Windows and macOS keep its keys from reaching the window.
+    pub pressed: Option<ShortcutKind> = .None
+    pub quit: bool = false
+}
+
+@derive(Eq, Show)
+pub enum Captured {
+    At { x: i32, y: i32 }
+    Failed(str)
+}
+
+pub fn Core.running(c: Core) -> bool { c.snapshot.phase is .Running }
+
+/// Takes a new configuration. Ignored during a run, which keeps the one it started with.
+pub fn Core.configure(mut c: Core, config: ClickConfig) {
+    if c.running() { return }
+    c.config = config
+    c.snapshot.target = config.clicks
+}
+
+pub fn Core.start(mut c: Core, now_ns: u64) {
+    if c.running() { return }
+    c.snapshot = Snapshot { phase: .Running, target: c.config.clicks, runs: c.snapshot.runs + 1 }
+    c.due_ns = .Some(now_ns + c.interval_ns())
+}
+
+pub fn Core.stop(mut c: Core) {
+    if !c.running() { return }
+    let clicks = c.snapshot.completed
+    c.due_ns = .None
+    c.snapshot.phase = .Idle
+    c.snapshot.message = .Some(if clicks == 0 { "Clicking stopped" } else { "Stopped after ${plural(clicks, "click")}" })
+}
+
+pub fn Core.fail_run(mut c: Core, message: str) {
+    c.due_ns = .None
+    c.snapshot.phase = .Error
+    c.snapshot.message = .Some(message.clone())
+}
+
+pub fn Core.interval_ns(c: Core) -> u64 { c.config.interval_ms * 1_000_000 }
+
+/// How long the engine may sleep: nothing when a click is due, no limit when idle.
+pub fn Core.sleep_ns(c: Core, now_ns: u64) -> Option<u64> {
+    match c.due_ns {
+        .Some(due) => .Some(if due > now_ns { due - now_ns } else { 0 })
+        .None => .None
+    }
+}
+
+/// Counts a click and schedules the next one from the previous deadline, so small delays do
+/// not add up. A run that fell a whole interval behind restarts its cadence rather than
+/// sending a burst.
+pub fn Core.clicked(mut c: Core, now_ns: u64) {
+    c.snapshot.completed += 1
+    let clicks = c.snapshot.completed
+    if c.snapshot.target is .Some(target) && clicks >= target {
+        c.due_ns = .None
+        c.snapshot.phase = .Idle
+        c.snapshot.message = .Some("Completed ${plural(clicks, "click")}")
+        return
+    }
+    let next = (c.due_ns ?? now_ns) + c.interval_ns()
+    c.due_ns = .Some(if next > now_ns { next } else { now_ns + c.interval_ns() })
+}
+
+/// Handles everything that is ready now. Returns whether the window has something new to show.
+pub fn Core.turn(mut c: Core) -> bool needs { Device } {
+    let changed = false
+    while Device.next_event() is .Some(event) {
+        match event {
+            .Pressed(kind) if c.recording => {
+                c.pressed = .Some(kind)
+                changed = true
+            }
+            .Pressed(.Run) => {
+                if c.running() { c.stop() } else { c.start(Device.now_ns()) }
+                changed = true
+            }
+            // The form is locked during a run, so there is nothing to capture into.
+            .Pressed(.Capture) => if !c.running() {
+                c.captured = .Some(try {
+                    let at = Device.pointer()?
+                    // A run started right after this must not wait for the window to pass it on.
+                    if c.config.target is .Fixed { .. } { c.config.target = .Fixed { x: at.0, y: at.1 } }
+                    Captured.At { x: at.0, y: at.1 }
+                } catch {
+                    DeviceError { message } => Captured.Failed(message)
+                })
+                changed = true
+            }
+            .ClickRefused => if c.running() {
+                c.fail_run("The system refused a mouse click.")
+                changed = true
+            }
+        }
+    }
+    if c.sleep_ns(Device.now_ns()) == .Some(0) {
+        try {
+            Device.click(c.config.target, c.config.button)?
+            c.clicked(Device.now_ns())
+        } catch {
+            DeviceError { message } => c.fail_run(message)
+        }
+        changed = true
+    }
+    changed
+}
+
+pub fn run_engine(core: Mutex<Core>) needs { Device } {
+    loop {
+        // Clicks happen under the lock: once `stop` returns, no further click can be sent.
+        let (quit, changed, sleep) = core.with { mut c =>
+            let changed = c.turn()
+            (c.quit, changed, c.sleep_ns(Device.now_ns()))
+        }
+        if quit { return }
+        if changed { Device.notify_ui() }
+        Device.wait(sleep)
+    }
+}
+
+/// Returns to idle after an error, once the form has changed.
+pub fn Core.clear_error(mut c: Core) {
+    if c.snapshot.phase is .Error { c.snapshot = Snapshot { target: c.config.clicks, runs: c.snapshot.runs } }
+}

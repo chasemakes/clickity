@@ -1,0 +1,70 @@
+namespace clickity
+
+test "the default form is valid" {
+    assert !Draft {}.problems().any()
+    assert Draft {}.config() == .Some(ClickConfig {})
+}
+
+test "a zero interval is rejected" {
+    let form = Draft { seconds: "0" }
+    assert form.problems().interval == .Some(INTERVAL_ZERO_ERROR)
+    assert form.config() is .None
+}
+
+test "out of range or blank interval parts are rejected" {
+    for form in [Draft { minutes: "60" }, Draft { milliseconds: "-1" }, Draft { hours: "" }, Draft { hours: "10000" }] {
+        assert form.problems().interval == .Some(INTERVAL_RANGE_ERROR)
+    }
+}
+
+test "the repeat count only matters in count mode" {
+    assert Draft { repeat_count: "" }.problems().repeat is .Some(_)
+    assert Draft { repeat_count: "0" }.problems().repeat is .Some(_)
+    let endless = Draft { repeat_count: "", repeat_mode: .UntilStopped }
+    assert !endless.problems().any()
+    let .Some(config) = endless.config() else { assert false; return }
+    assert config.clicks is .None
+}
+
+test "a fixed position needs coordinates that fit the screen protocol" {
+    assert Draft { position_mode: .Fixed, x: "2147483648" }.problems().position is .Some(_)
+    let .Some(config) = Draft { position_mode: .Fixed, x: "-120", y: "450" }.config() else { assert false; return }
+    assert config.target == .Fixed { x: -120, y: 450 }
+}
+
+test "blank fields keep their saved values" {
+    let saved = Settings { repeat_count: 25 }
+    Draft { repeat_mode: .UntilStopped, repeat_count: "" }.apply_to(mut saved)
+    assert saved.repeat_mode == .UntilStopped
+    assert saved.repeat_count == 25
+}
+
+test "only whole numbers can be typed" {
+    assert typeable("", false) && typeable("120", false) && typeable("-", true) && typeable("-12", true)
+    assert !typeable("-1", false) && !typeable("1.5", true) && !typeable("1-", true)
+}
+
+test "durations read naturally" {
+    assert format_duration(0) == "Not set"
+    assert format_duration(5) == "5 ms"
+    assert format_duration(1_000) == "1 second"
+    assert format_duration(90_000) == "1 minute 30 seconds"
+    assert format_duration(1_250) == "1 second 250 ms"
+    assert format_duration(3_723_000) == "1 hour 2 minutes"
+}
+
+test "settings written by the Rust version still load" {
+    let text = "{\"hours\":0,\"minutes\":0,\"seconds\":0,\"milliseconds\":20,\"button\":\"left\",\"repeatMode\":\"untilStopped\",\"repeatCount\":10,\"positionMode\":\"fixed\",\"x\":1804,\"y\":2256,\"hotkey\":\"CmdOrCtrl+Shift+K\",\"captureHotkey\":\"F7\"}"
+    let s = std.json.decode<Settings>(text)?
+    assert s.milliseconds == 20 && s.repeat_mode == .UntilStopped && s.position_mode == .Fixed
+    assert s.x == 1804 && s.hotkey == "CmdOrCtrl+Shift+K"
+    assert std.json.encode(s) == text
+}
+
+test "missing settings take their defaults and unreadable files fall back" {
+    let partial = std.json.decode<Settings>("{\"seconds\": 3}")?
+    assert partial == Settings { seconds: 3 }
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        assert Settings.load() == Settings {}
+    }
+}

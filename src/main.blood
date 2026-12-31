@@ -1,0 +1,97 @@
+/// Starts Clickity: the engine runs in its own task beside the window loop.
+namespace clickity
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, Device.Live, ui.WindowHost } {
+        // A missing display is reported by the shortcuts and the first click, not here.
+        let _ = Native.open()
+        let a = App.load()
+        let core = Mutex.new(Core {})
+        if a.form.config() is .Some(config) { core.with { mut c => c.configure(config) } }
+        let code = scope {
+            let engine = fork { run_engine(core) }
+            let code = run_window(mut a, core)
+            core.with { mut c =>
+                c.stop()
+                c.quit = true
+            }
+            Device.wake()
+            engine.join_ok()
+            code
+        }
+        let _ = Mutex.into_inner(move core)
+        code
+    }
+}
+
+priv fn run_window(mut a: App, core: Mutex<Core>) -> u8 needs { ui.WindowHost, Native, Device, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    for i in 0..clickity.theme.FACE_COUNT {
+        let spec: [u8; 1024] = [0; 1024]
+        let len = Native.font(i, mut spec)
+        if len > 0 { r.font(ui.FACE_USER + i.to_u8(), spec[0..len.to_u64()].to_str() ?? "") }
+    }
+    let fit = Fit {}
+    let opened = false
+    while r.next(
+        mut a,
+        { _a, mut sh =>
+            sh.window_with(ui.app.MAIN, "Clickity", ui.app.WindowSpec { kind: .Standard {
+                initial_size: ui.Size { w: WINDOW_WIDTH, h: WINDOW_HEIGHT }
+                min: .Some(ui.Size { w: 520.0, h: 320.0 })
+            } })
+            // Come straight back from the first turn, to learn whether the window opened.
+            if !opened { sh.frame() }
+        },
+        { _id, a, mut v => draw(a, mut v) },
+        { mut a, move msg, mut cmds => a.update(core, move msg, mut cmds) },
+    ) {
+        // Without a window nobody could see or stop a run, so the shortcuts must not outlive it.
+        if !r.is_open(ui.app.MAIN) {
+            let needs = if std.os.target() is .Linux { " It needs a working Vulkan driver." } else { "" }
+            std.sys.Stdio.eprintln("Clickity could not open its window.$needs")
+            return 2
+        }
+        if !opened { Native.set_window(r.window_handle(ui.app.MAIN), ui.app.FD_WAKE_EVENT_KIND) }
+        opened = true
+        if Native.ui_changed() {
+            let _ = r.send(mut a, ui.app.MAIN, .EngineChanged, { mut a, move msg, mut cmds => a.update(core, move msg, mut cmds) })
+        }
+        follow_window(mut r, mut a, mut fit)
+    }
+    0
+}
+
+/// The height the window should have, and how long a stale size from the compositor may undo it.
+@derive(Copy)
+struct Fit { height: f32 = 0.0, from: f32 = 0.0, until_ns: u64 = 0 }
+
+const FIT_RETRY_NS: u64 = 500_000_000
+
+/// Copies the scene's focus into the app, and resizes the window whenever its content changes
+/// height so no dead space sits below the dock. A manual resize sticks until then.
+priv fn follow_window(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App, mut fit: Fit) needs { ui.WindowHost } {
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return }
+    let .Some(slot) = r.take_slot(ix) else { return }
+    let focus = slot.session.scene.focused()
+    if focus != a.focus {
+        if !a.focus.is_none() { a.show_problems = true }
+        a.focus = focus
+        slot.session.invalidate()
+    }
+    if slot.session.scene.rect_of(page_id()) is .Some(page) && page.h > 0.0 {
+        let height = std.f32.ceil(page.h)
+        let size = slot.session.scene.vp()
+        let now = std.perf.now_ns()
+        let changed = height != fit.height
+        if changed { fit = Fit { height, from: size.h, until_ns: now + FIT_RETRY_NS } }
+        // A size the compositor sent before it saw the request can still arrive after it.
+        if size.h != height && (changed || (size.h == fit.from && now < fit.until_ns)) {
+            slot.sh.set_logical_size(size.w.to_u32(), height.to_u32())
+            // The host reports only resizes it did not make itself.
+            let _ = slot.sh.post_event(ui.engine.EV_RESIZE, 0, (size.w * 16.0).to_i32(), (height * 16.0).to_i32())
+        }
+    }
+    r.restore_slot(ix, move slot)
+}

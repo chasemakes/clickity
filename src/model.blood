@@ -1,0 +1,44 @@
+/// What a click run does, and what it reports while it runs.
+namespace clickity
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "camelCase")
+pub enum ClickButton { Left, Middle, Right }
+
+/// The button number native/clickity.h uses.
+pub fn ClickButton.code(b: ClickButton) -> u32 {
+    match b { .Left => 1, .Middle => 2, .Right => 3 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Target {
+    Current
+    Fixed { x: i32, y: i32 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct ClickConfig {
+    pub interval_ms: u64 = 1_000
+    pub button: ClickButton = .Left
+    /// `.None` clicks until stopped.
+    pub clicks: Option<u64> = .Some(10)
+    pub target: Target = .Current
+}
+
+@derive(Copy, Eq, Show)
+pub enum RunPhase { Idle, Running, Error }
+
+@derive(Eq, Show)
+pub struct Snapshot {
+    pub phase: RunPhase = .Idle
+    pub completed: u64 = 0
+    pub target: Option<u64> = .Some(10)
+    pub message: Option<str> = .None
+    /// Runs started so far, which shows that one came and went between two looks.
+    pub runs: u64 = 0
+}
+
+/// `count` with its noun: "1 click", "12 clicks".
+pub fn plural(count: u64, noun: str) -> str {
+    if count == 1 { "$count $noun" } else { "$count ${noun}s" }
+}
