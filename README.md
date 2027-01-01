@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="package.blood"><img src="https://shieldcn.dev/badge/version-0.2.0-7c3aed.svg?variant=secondary&amp;logo=false" alt="Version 0.2.0" /></a>
+  <a href="package.blood"><img src="https://shieldcn.dev/badge/version-0.2.1-7c3aed.svg?variant=secondary&amp;logo=false" alt="Version 0.2.1" /></a>
   <a href="https://blood-lang.org/"><img src="https://shieldcn.dev/badge/Blood-0.0.30-b9e643.svg?variant=secondary&amp;logo=false" alt="Built with Blood 0.0.30" /></a>
   <a href="https://github.com/chasebailly/clickity/stargazers"><img src="https://shieldcn.dev/github/stars/chasebailly/clickity.svg?variant=secondary" alt="GitHub stars" /></a>
   <a href="https://github.com/chasebailly/clickity/commits/main"><img src="https://shieldcn.dev/github/last-commit/chasebailly/clickity.svg?variant=secondary" alt="Last commit" /></a>
