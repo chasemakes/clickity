@@ -30,7 +30,19 @@ fi
 cat > "$prefix/bin/clang" <<'WRAPPER'
 #!/bin/sh
 prefix=$(dirname "$(dirname "$(readlink -f "$0")")")
+# Blood links VCRUNTIME140.dll, which Windows does not come with, and has no setting for it yet
+# (https://github.com/anomalyco/blood/issues/1470). This builds that part in. The rest of the C
+# runtime stays a DLL, as it is part of Windows 10 and later.
+for arg; do
+    shift
+    case $arg in
+        -lmsvcrt) arg=-llibcmt ;;
+        -lvcruntime) arg=-llibvcruntime ;;
+    esac
+    set -- "$@" "$arg"
+done
 exec clang -Wno-unused-command-line-argument \
+    -Xlinker -nodefaultlib:msvcrt -Xlinker -nodefaultlib:libucrt \
     -isystem "$prefix/include/crt" -isystem "$prefix/include/ucrt" \
     -isystem "$prefix/include/um" -isystem "$prefix/include/shared" \
     -Xlinker "-libpath:$prefix/lib/crt" -Xlinker "-libpath:$prefix/lib/ucrt" -Xlinker "-libpath:$prefix/lib/um" "$@"
