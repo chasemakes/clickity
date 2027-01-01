@@ -76,7 +76,7 @@ The script turns on `wgpu-native`'s low-memory setting. The official build works
 
 ### macOS
 
-You need a Mac with Apple silicon, macOS 15 or later, and Xcode 16.3 or later with its command line tools. Build the app and open it:
+You need a Mac with Apple silicon, macOS 15.2 or later, and Xcode 16.3 or later with its command line tools. Build the app and open it:
 
 ```bash
 tools/package-macos.sh
