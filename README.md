@@ -11,7 +11,7 @@
 
 <p align="center">
   <a href="package.blood"><img src="https://shieldcn.dev/badge/version-0.2.0-7c3aed.svg?variant=secondary&amp;logo=false" alt="Version 0.2.0" /></a>
-  <a href="https://blood-lang.org/"><img src="https://shieldcn.dev/badge/Blood-0.0.28-b9e643.svg?variant=secondary&amp;logo=false" alt="Built with Blood 0.0.28" /></a>
+  <a href="https://blood-lang.org/"><img src="https://shieldcn.dev/badge/Blood-0.0.30-b9e643.svg?variant=secondary&amp;logo=false" alt="Built with Blood 0.0.30" /></a>
   <a href="https://github.com/chasebailly/clickity/stargazers"><img src="https://shieldcn.dev/github/stars/chasebailly/clickity.svg?variant=secondary" alt="GitHub stars" /></a>
   <a href="https://github.com/chasebailly/clickity/commits/main"><img src="https://shieldcn.dev/github/last-commit/chasebailly/clickity.svg?variant=secondary" alt="Last commit" /></a>
   <a href="LICENSE"><img src="https://shieldcn.dev/badge/license-MIT-22c55e.svg?variant=secondary&amp;logo=false" alt="MIT license" /></a>
@@ -39,7 +39,7 @@ Clickity is a small desktop app for Linux, macOS and Windows, written in [Blood]
 
 Clickity does not have packaged downloads yet. Run it from source with the steps below.
 
-Every system needs [Blood](https://blood-lang.org/) 0.0.28. Blood is pre-alpha and changes often, so `package.blood` pins this version. Start with the source:
+Every system needs [Blood](https://blood-lang.org/) 0.0.30. Blood is pre-alpha and changes often, so `package.blood` pins this version. Start with the source:
 
 ```bash
 git clone https://github.com/chasebailly/clickity.git
@@ -76,7 +76,7 @@ The script turns on `wgpu-native`'s low-memory setting. The official build works
 
 ### macOS
 
-You need a Mac with Apple silicon, macOS 15 or later, and Xcode with its command line tools. Build the app and open it:
+You need a Mac with Apple silicon, macOS 15.2 or later, and Xcode 16.3 or later with its command line tools. Build the app and open it:
 
 ```bash
 tools/package-macos.sh

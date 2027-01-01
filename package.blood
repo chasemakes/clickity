@@ -5,7 +5,7 @@ Package {
     src: "src"
     entry: "clickity.main"
     caps: [.Env, .Fs, .Scheduler, .Stdio]
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     deps: [
         Dep { name: "motion", source: .Blood },
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
@@ -14,23 +14,25 @@ Package {
     windows: Windows { icon: "assets/app-icons/icon.ico", product: "Clickity", description: "Clickity" }
     ffi: Ffi {
         symbols: ["clickity_*"]
-        common: Link {
-            c_sources: ["native/shared.c"]
-            c_flags: ["-std=c23", "-Wall", "-Wextra"]
-        }
-        linux: Link {
-            c_sources: ["native/linux.c", "native/protocol/wlr-virtual-pointer-unstable-v1-protocol.c"]
-            libs: ["wayland-client", "xcb", "xcb-xkb", "xcb-xtest"]
-        }
-        macos: Link {
-            c_sources: ["native/macos.m"]
-            c_flags: ["-fobjc-arc"]
-            frameworks: ["AppKit", "ApplicationServices", "Carbon", "CoreText"]
-        }
-        windows: Link {
-            c_sources: ["native/windows.c"]
-            libs: ["user32"]
-            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
-        }
+        links: [
+            Link { c_sources: ["native/shared.c"], c_flags: ["-std=c23", "-Wall", "-Wextra"] }
+            Link {
+                target: "macos"
+                c_sources: ["native/macos.m"]
+                c_flags: ["-fobjc-arc"]
+                frameworks: ["AppKit", "ApplicationServices", "Carbon", "CoreText"]
+            }
+            Link {
+                target: "linux"
+                c_sources: ["native/linux.c", "native/protocol/wlr-virtual-pointer-unstable-v1-protocol.c"]
+                libs: ["wayland-client", "xcb", "xcb-xkb", "xcb-xtest"]
+            }
+            Link {
+                target: "windows"
+                c_sources: ["native/windows.c"]
+                libs: ["user32"]
+                ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+            }
+        ]
     }
 }
